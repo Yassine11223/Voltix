@@ -1,0 +1,14 @@
+# Local environment configuration and credential variants.
+.env
+.env.*
+!.env.example
+
+# Local secrets and TLS material (keep the CA bundle outside the public directory).
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local PHP server/error logs.
+*.log
