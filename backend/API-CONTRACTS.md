@@ -2,7 +2,7 @@
 
 Shared foundation and implementation agreement for **Hossam** and **Yahia**. The existing PostgreSQL `voltix` schema, foreign keys, permission catalog and posting triggers are authoritative. No schema migration is part of this work.
 
-**Implemented:** health, authentication and employees. **Planned:** every business endpoint below. Planned endpoints currently return **404**, and have no placeholder handlers or business logic. The existing frontend remains a separate browser-storage prototype until its owner integrates these contracts.
+**Implemented:** health, authentication, employees, products/categories, inventory/receiving, suppliers/requests and store settings. **Planned:** POS, sales, returns, dashboard and reports. The existing frontend remains a separate browser-storage prototype until its owner integrates these contracts.
 
 ## Common HTTP contract
 
@@ -91,7 +91,7 @@ Add the required `password` property in the private request. A Staff request can
 
 Admin bootstrap is **CLI only**, using `backend/bin/init-admin.ps1` or stdin to `init-admin.php`. It has no HTTP URL. See the README for exact commands. Repeated setup preserves an existing active Admin unless `--reset-password` is explicit; resetting to the same password is a no-op. It refuses Staff promotion, suspended targets, and creation of another Admin when one already exists. Existing seeded hashes have no published usable password; explicitly initialize the chosen seeded Admin.
 
-## Hossam: products and categories — planned
+## Hossam: products and categories — implemented
 
 | Method and URL | Permission | Request | Success data |
 | --- | --- | --- | --- |
@@ -110,7 +110,7 @@ Product creation requires `sku` (max 100), `name` (max 160), `category_id`, `pri
 
 Product response: `id,product_code,sku,name,category_id,category_name,supplier_id,price,low_stock_threshold,description,status,stock,stock_status,created_at,updated_at`; Admin additionally receives `cost` and supplier details when authorized. Staff must not receive cost, cost-based inventory value or supplier contact data, including exports. `stock` is a signed integer from `voltix.product_inventory`; `stock_status` is `out|low|in-stock`. SKU/category uniqueness uses existing canonicalization. Archive products with history rather than deleting them.
 
-## Hossam: inventory, purchasing and receiving — planned
+## Hossam: inventory, purchasing and receiving — implemented
 
 | Method and URL | Permission | Request | Success data |
 | --- | --- | --- | --- |
@@ -131,7 +131,7 @@ Initial quantity is 0–1,000,000 and must be the product's first movement. Adju
 
 Receipt response: `id,receipt_code,state,supplier_id,received_by_id,received_at,delivery_reference,items:[{id,product_id,quantity}]`. A receipt has 1–1000 distinct product lines, each quantity 1–1,000,000; reference max 200. Receiver is the authenticated employee. Assemble header + items, set state `posted`, then commit in one READ COMMITTED transaction. The existing trigger produces movements; never insert duplicate receiving movements. Client cannot set actor, state, code or timestamps. No draft API or posted-receipt mutation is exposed. Repeated physical-delivery references are permitted by the schema; HTTP retries can create another receipt, so automatic retries are unsafe without a future idempotency design.
 
-## Hossam: suppliers and public requests — planned
+## Hossam: suppliers and public requests — implemented
 
 | Method and URL | Permission | Request | Success data |
 | --- | --- | --- | --- |
@@ -153,7 +153,7 @@ Admin request responses include all proposal fields plus `id,request_code,status
 
 Review locks the Pending request. Approval links an explicitly chosen existing supplier or creates one from the proposal when unambiguous, and updates the review in the same transaction. Ambiguous matches return 409 for Admin resolution. Rejection disallows supplier_id. Reviewer and review time come from the server/trigger. Review is final; approval changes neither stock nor products, and failed supplier creation leaves the request Pending.
 
-## Hossam: store settings — planned
+## Hossam: store settings — implemented
 
 | Method and URL | Permission | Request | Success data |
 | --- | --- | --- | --- |

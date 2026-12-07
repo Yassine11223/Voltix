@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Voltix\Http;
 
-final class JsonResponse
+class JsonResponse
 {
-    private function __construct(
+    protected function __construct(
         public readonly int $status,
         public readonly array $payload,
         public readonly array $headers = [],

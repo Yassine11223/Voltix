@@ -113,7 +113,7 @@ try {
     $bootstrapped = require dirname(__DIR__) . '/bootstrap.php';
     $response = $bootstrapped->handle('POST', '/api/health');
     healthCheck($response->status === 405 && $response->headers['Allow'] === 'GET, HEAD', 'bootstrap registers health before any connection or session is needed');
-    healthCheck($bootstrapped->handle('GET', '/api/products')->status === 404, 'unimplemented business routes remain unregistered');
+    healthCheck($bootstrapped->handle('GET', '/api/products')->status === 401, 'registered business routes remain protected');
     echo $checks . " health-route regression checks passed; no environment file or real database used.\n";
 } catch (Throwable $error) {
     fwrite(STDERR, $error instanceof RuntimeException && str_starts_with($error->getMessage(), 'FAIL:')

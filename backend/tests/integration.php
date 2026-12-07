@@ -57,8 +57,11 @@ final class Browser
                 $this->cookie = $cookie[1] === 'deleted' ? '' : $cookie[1];
             }
         }
-        return ['status' => (int) $status[1], 'body' => $body, 'json' => $body === '' ? null : json_decode($body, true, flags: JSON_THROW_ON_ERROR),
-            'headers' => implode("\n", $http_response_header)];
+        $responseHeaders = implode("\n", $http_response_header);
+        $isJson = stripos($responseHeaders, 'Content-Type: application/json') !== false;
+        return ['status' => (int) $status[1], 'body' => $body,
+            'json' => !$isJson || $body === '' ? null : json_decode($body, true, flags: JSON_THROW_ON_ERROR),
+            'headers' => $responseHeaders];
     }
     public function login(string $email, #[SensitiveParameter] string $password): array
     {
@@ -186,10 +189,11 @@ try {
     $head = $browser->request('HEAD', '/api/health');
     expect($head['status'] === 200 && $head['body'] === '', 'HEAD emits no body');
     expect(str_contains(strtolower($head['headers']), 'cache-control: no-store') && str_contains(strtolower($head['headers']), 'x-content-type-options: nosniff'), 'security headers emitted');
-    foreach (['/.env', '/.git/config', '/database/schema.sql', '/backend/tests/http-router.php', '/api/products', '/api/sales'] as $path) {
+    foreach (['/.env', '/.git/config', '/database/schema.sql', '/backend/tests/http-router.php', '/api/sales'] as $path) {
         $result = $browser->request('GET', $path);
         expect($result['status'] === 404 && !str_contains($result['headers'], 'Set-Cookie'), 'unknown/private routes remain inaccessible');
     }
+    expect($browser->request('GET', '/api/products')['status'] === 401, 'registered product routes remain protected anonymously');
     $method = $browser->request('POST', '/api/health');
     expect($method['status'] === 405 && str_contains($method['headers'], 'Allow: GET, HEAD'), 'HTTP method restrictions');
     foreach (['GET', 'POST', 'PATCH', 'DELETE'] as $method) {
@@ -272,6 +276,134 @@ try {
     expect($browser->request('PATCH', '/api/users/' . $httpId, ['role_code' => 'admin'], $adminToken)['status'] === 200, 'Admin can explicitly assign an Admin role');
     expect($staffBrowser->request('GET', '/api/auth/me')['status'] === 401, 'role change requires fresh login');
     expect($browser->request('PATCH', '/api/users/' . $httpId, ['role_code' => 'staff'], $adminToken)['status'] === 200, 'Admin can demote another employee');
+
+    $stage = 'HTTP products, inventory, suppliers, purchasing and settings';
+    $categoryResponse = $browser->request('POST', '/api/categories', ['name' => 'QA Electronics'], $adminToken);
+    expect($categoryResponse['status'] === 201 && isset($categoryResponse['json']['data']['category']['id']), 'category creation');
+    $categoryId = $categoryResponse['json']['data']['category']['id'];
+    expect($browser->request('GET', '/api/categories?q=QA')['json']['data']['total'] === 1, 'category search and pagination contract');
+    $unusedCategory = $browser->request('POST', '/api/categories', ['name' => 'Unused QA Category'], $adminToken)['json']['data']['category']['id'];
+    expect($browser->request('PATCH', '/api/categories/' . $unusedCategory, ['name' => 'Unused QA Category Renamed'], $adminToken)['status'] === 200,
+        'category update');
+    expect($browser->request('DELETE', '/api/categories/' . $unusedCategory, token: $adminToken)['status'] === 200, 'unreferenced category deletion');
+    $supplierResponse = $browser->request('POST', '/api/suppliers', ['name' => 'QA Distribution', 'contact_person' => 'QA Contact',
+        'phone' => '+20 100 555 2222', 'email' => 'qa-distribution@voltix.test', 'address' => 'Cairo', 'status' => 'active'], $adminToken);
+    expect($supplierResponse['status'] === 201 && isset($supplierResponse['json']['data']['supplier']['id']), 'supplier creation');
+    $supplierId = $supplierResponse['json']['data']['supplier']['id'];
+    expect($browser->request('PATCH', '/api/suppliers/' . $supplierId, ['contact_person' => 'QA Contact Updated'], $adminToken)['status'] === 200,
+        'supplier update');
+    expect($browser->request('GET', '/api/suppliers?status=active')['json']['data']['total'] === 1, 'supplier list and filter');
+    $productPayload = ['sku' => 'QA-PRODUCT-1', 'name' => 'QA Product One', 'category_id' => $categoryId,
+        'supplier_id' => $supplierId, 'price' => '99.90', 'cost' => '50.00', 'low_stock_threshold' => 5,
+        'description' => 'Safe disposable integration fixture', 'initial_stock' => 10];
+    expect($browser->request('POST', '/api/products', $productPayload, $adminToken)['status'] === 201, 'product creation with opening ledger movement');
+    $productResponse = $browser->request('GET', '/api/products?q=QA-PRODUCT-1', extra: ['X-Role' => 'staff']);
+    expect($productResponse['status'] === 200, 'product search');
+    $adminProduct = $browser->request('GET', '/api/products?q=QA-PRODUCT-1')['json']['data']['items'][0];
+    $productId = $adminProduct['id'];
+    expect($adminProduct['stock'] === 10 && $adminProduct['cost'] === '50.00' && $adminProduct['supplier_name'] === 'QA Distribution',
+        'admin product projection includes cost and supplier details');
+    expect($browser->request('GET', '/api/products/9223372036854775807')['status'] === 404, 'missing product returns 404');
+    expect($browser->request('POST', '/api/products', ['name' => 'Incomplete'], $adminToken)['status'] === 422, 'product required-field validation');
+    expect($browser->request('PATCH', '/api/products/' . $productId, ['stock' => 999], $adminToken)['status'] === 422,
+        'product stock is not mass assignable');
+    expect($browser->request('PATCH', '/api/products/' . $productId, ['name' => 'QA Product One Updated', 'price' => '101.10'], $adminToken)['status'] === 200,
+        'product metadata update');
+    expect($browser->request('PATCH', '/api/products/' . $productId, ['status' => 'archived'], $adminToken)['status'] === 200
+        && $browser->request('PATCH', '/api/products/' . $productId, ['status' => 'active'], $adminToken)['status'] === 200, 'product archive and restore');
+    $productWithoutOpening = $browser->request('POST', '/api/products', ['sku' => 'QA-PRODUCT-2', 'name' => 'QA Product Two',
+        'category_id' => $categoryId, 'price' => '20.00', 'cost' => '10.00', 'low_stock_threshold' => 2], $adminToken);
+    expect($productWithoutOpening['status'] === 201, 'product without initial stock remains eligible for initial workflow');
+    $productTwoId = $productWithoutOpening['json']['data']['product']['id'];
+    $initial = $browser->request('POST', '/api/inventory/initial', ['product_id' => $productTwoId, 'quantity' => 4,
+        'reason' => 'QA opening count'], $adminToken);
+    expect($initial['status'] === 201 && $initial['json']['data']['stock'] === 4, 'initial inventory endpoint');
+    expect($browser->request('POST', '/api/inventory/initial', ['product_id' => $productTwoId, 'quantity' => 1,
+        'reason' => 'Duplicate opening'], $adminToken)['status'] === 409, 'duplicate initial stock rejected');
+    $adjusted = $browser->request('POST', '/api/inventory/adjustments', ['product_id' => $productId, 'quantity_change' => -7,
+        'reason' => 'QA count correction', 'reference' => 'QA-ADJUST-1'], $adminToken);
+    expect($adjusted['status'] === 201 && $adjusted['json']['data']['stock'] === 3, 'signed stock adjustment');
+    $insufficient = $browser->request('POST', '/api/inventory/adjustments', ['product_id' => $productId, 'quantity_change' => -4,
+        'reason' => 'Too much stock removal'], $adminToken);
+    expect($insufficient['status'] === 409 && $insufficient['json']['error']['code'] === 'INSUFFICIENT_STOCK', 'insufficient stock rejected');
+    expect($browser->request('POST', '/api/inventory/adjustments', ['product_id' => '9223372036854775807', 'quantity_change' => 1,
+        'reason' => 'Missing product'], $adminToken)['status'] === 404, 'invalid inventory product returns 404');
+    $summary = $browser->request('GET', '/api/inventory/summary')['json']['data'];
+    expect(array_key_exists('inventory_value', $summary) && array_key_exists('by_category', $summary), 'admin inventory summary includes value');
+    expect($browser->request('GET', '/api/inventory?stock_status=low')['json']['data']['total'] >= 1, 'low-stock filtering and alert source');
+    $duplicateLines = $browser->request('POST', '/api/stock-receipts', ['supplier_id' => $supplierId, 'delivery_reference' => 'QA-DUP-LINES',
+        'items' => [['product_id' => $productId, 'quantity' => 1], ['product_id' => $productId, 'quantity' => 2]]], $adminToken);
+    expect($duplicateLines['status'] === 422, 'duplicate receipt lines rejected');
+    $receipt = $browser->request('POST', '/api/stock-receipts', ['supplier_id' => $supplierId, 'delivery_reference' => 'QA-DELIVERY-1',
+        'items' => [['product_id' => $productId, 'quantity' => 2], ['product_id' => $productTwoId, 'quantity' => 1]]], $adminToken);
+    expect($receipt['status'] === 201 && $receipt['json']['data']['receipt']['state'] === 'posted'
+        && count($receipt['json']['data']['receipt']['items']) === 2, 'multi-line receiving posts atomically');
+    $receiptId = $receipt['json']['data']['receipt']['id'];
+    expect($browser->request('GET', '/api/stock-receipts/' . $receiptId)['json']['data']['receipt']['items'][0]['quantity'] >= 1, 'receipt history detail');
+    $beforeFailedReceipt = (int) $pdo->query('SELECT count(*) FROM voltix.stock_receipts')->fetchColumn();
+    expect($browser->request('POST', '/api/stock-receipts', ['supplier_id' => $supplierId, 'delivery_reference' => 'QA-ROLLBACK',
+        'items' => [['product_id' => '9223372036854775807', 'quantity' => 1]]], $adminToken)['status'] === 422
+        && (int) $pdo->query('SELECT count(*) FROM voltix.stock_receipts')->fetchColumn() === $beforeFailedReceipt, 'receiving transaction rollback');
+    $movements = $browser->request('GET', '/api/stock-movements?movement_type=receive')['json']['data'];
+    expect($movements['total'] === 2 && $browser->request('GET', '/api/stock-movements/export')['status'] === 200, 'movement history and CSV export');
+    $staffModule = new Browser($base);
+    $staffModuleLogin = $staffModule->login('http-staff@voltix.test', $newStaffPassword);
+    expect($staffModuleLogin['status'] === 200, 'fresh Staff session for module permissions');
+    $staffModuleToken = $staffModuleLogin['json']['data']['csrf_token'];
+    $staffProduct = $staffModule->request('GET', '/api/products/' . $productId);
+    expect($staffProduct['status'] === 200 && !array_key_exists('cost', $staffProduct['json']['data']['product'])
+        && !array_key_exists('supplier_email', $staffProduct['json']['data']['product']), 'Staff product projection hides cost and contacts');
+    $staffProductExport = $staffModule->request('GET', '/api/products/export');
+    $staffInventoryExport = $staffModule->request('GET', '/api/inventory/export');
+    expect($staffProductExport['status'] === 200 && $staffInventoryExport['status'] === 200
+        && !str_contains(strtolower($staffProductExport['body'] . $staffInventoryExport['body']), 'supplier_email')
+        && !str_contains(strtolower($staffProductExport['body'] . $staffInventoryExport['body']), 'cost'),
+        'Staff CSV exports hide supplier contacts and cost fields');
+    $staffSummary = $staffModule->request('GET', '/api/inventory/summary');
+    expect($staffSummary['status'] === 200 && !array_key_exists('inventory_value', $staffSummary['json']['data']), 'Staff inventory value is hidden');
+    expect($staffModule->request('POST', '/api/inventory/adjustments', ['product_id' => $productId, 'quantity_change' => 1,
+        'reason' => 'Staff attempt'], $staffModuleToken)['status'] === 403, 'Staff inventory write denied');
+    expect($staffModule->request('GET', '/api/suppliers')['status'] === 403 && $staffModule->request('PATCH', '/api/settings',
+        ['store_name' => 'Not allowed'], $staffModuleToken)['status'] === 403, 'Staff supplier and settings writes denied');
+    expect($staffModule->request('GET', '/api/settings')['status'] === 200, 'Staff can read operational settings');
+    $settings = $browser->request('PATCH', '/api/settings', ['tax_rate' => '15.25', 'scan_sound' => false], $adminToken);
+    expect($settings['status'] === 200 && $settings['json']['data']['settings']['tax_rate'] === '15.25'
+        && $settings['json']['data']['settings']['scan_sound'] === false, 'Admin settings update with exact decimals');
+    $public = new Browser($base);
+    $today = (new DateTimeImmutable('now', new DateTimeZone('Africa/Cairo')))->format('Y-m-d');
+    $publicRequest = $public->request('POST', '/api/supplier-requests', ['request_type' => 'products', 'company_name' => 'QA Public Offer',
+        'contact_person' => 'Public Contact', 'email' => 'qa-public-offer@voltix.test', 'phone' => '+20 100 555 3333',
+        'address' => 'Giza', 'notes' => 'Disposable request', 'product_name' => 'QA Offer Product', 'category_name' => 'Audio',
+        'quantity' => 12, 'offered_unit_price_egp' => '499.95', 'expected_delivery_date' => $today]);
+    expect($publicRequest['status'] === 201 && $publicRequest['json']['data']['status'] === 'Pending'
+        && !array_key_exists('id', $publicRequest['json']['data']), 'public supplier request has restricted response and no CSRF dependency');
+    expect($public->request('GET', '/api/supplier-requests')['status'] === 401, 'public supplier requests cannot be enumerated');
+    $requestList = $browser->request('GET', '/api/supplier-requests?q=QA Public Offer')['json']['data'];
+    expect($requestList['total'] === 1, 'admin supplier request queue');
+    $requestId = $requestList['items'][0]['id'];
+    $review = $browser->request('POST', '/api/supplier-requests/' . $requestId . '/review', ['decision' => 'Approved'], $adminToken);
+    expect($review['status'] === 200 && $review['json']['data']['request']['status'] === 'Approved'
+        && $review['json']['data']['supplier']['name'] === 'QA Public Offer', 'supplier request approval creates a supplier without stock side effects');
+    expect($browser->request('POST', '/api/supplier-requests/' . $requestId . '/review', ['decision' => 'Rejected'], $adminToken)['status'] === 409,
+        'supplier request review is final');
+    $rejectionPublic = $public->request('POST', '/api/supplier-requests', ['request_type' => 'supplier', 'company_name' => 'QA Rejected Supplier',
+        'contact_person' => 'Reject Contact', 'email' => 'qa-rejected@voltix.test', 'phone' => '+20 100 555 4444', 'address' => 'Cairo']);
+    expect($rejectionPublic['status'] === 201, 'second public supplier request for rejection flow');
+    $rejectionId = $browser->request('GET', '/api/supplier-requests?q=QA Rejected Supplier')['json']['data']['items'][0]['id'];
+    $rejection = $browser->request('POST', '/api/supplier-requests/' . $rejectionId . '/review', ['decision' => 'Rejected'], $adminToken);
+    expect($rejection['status'] === 200 && $rejection['json']['data']['request']['status'] === 'Rejected'
+        && $rejection['json']['data']['supplier'] === null, 'supplier request rejection has no supplier side effect');
+    expect($browser->request('POST', '/api/supplier-requests/' . $rejectionId . '/review', ['decision' => 'Approved'], $adminToken)['status'] === 409,
+        'rejected request cannot be approved later');
+    expect($browser->request('DELETE', '/api/suppliers/' . $supplierId, token: $adminToken)['status'] === 409,
+        'referenced supplier deletion is blocked');
+    expect($browser->request('DELETE', '/api/products/' . $productId, token: $adminToken)['status'] === 409,
+        'product deletion with stock history is blocked');
+    expect($browser->request('DELETE', '/api/categories/' . $categoryId, token: $adminToken)['status'] === 409,
+        'referenced category deletion is blocked');
+    expect($browser->request('PATCH', '/api/settings', ['tax_rate' => '14.00', 'scan_sound' => true], $adminToken)['status'] === 200,
+        'settings fixture restored before test completion');
+
     $stage = 'HTTP logout and errors';
     $adminReplay = $browser->cookie;
     expect($browser->request('POST', '/api/auth/logout', token: $adminToken)['json']['data']['logged_out'] === true, 'HTTP logout');
