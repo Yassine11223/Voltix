@@ -40,7 +40,12 @@ final class Connection
 
     public static function check(DatabaseConfig $configuration): void
     {
-        $connection = self::open($configuration);
+        self::probe(self::open($configuration));
+    }
+
+    /** Reuse the readiness query with an existing configured connection, including injected local test PDOs. */
+    public static function probe(PDO $connection): void
+    {
         try {
             $statement = $connection->query('SELECT 1');
             if ($statement === false || (string) $statement->fetchColumn() !== '1') {

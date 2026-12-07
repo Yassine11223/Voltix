@@ -1,0 +1,300 @@
+<?php
+
+declare(strict_types=1);
+
+require_once dirname(__DIR__) . '/autoload.php';
+require_once __DIR__ . '/TestDatabase.php';
+
+use Voltix\Auth\AuthService;
+use Voltix\Auth\NativeSession;
+use Voltix\Config\SessionConfig;
+use Voltix\Database\Errors;
+use Voltix\Database\Transaction;
+use Voltix\Http\ApiException;
+use Voltix\Users\EmployeeService;
+use Voltix\Users\InitialAdmin;
+use Voltix\Users\PostgresUsers;
+
+$checks = 0;
+$stage = 'safe test target validation';
+$server = null;
+function expect(bool $condition, string $label): void
+{
+    global $checks;
+    if (!$condition) { throw new RuntimeException('FAIL: ' . $label); }
+    $checks++;
+}
+function apiError(Closure $operation, int $status, string $code): void
+{
+    try { $operation(); } catch (PDOException $error) { $caught = Errors::translate($error); }
+    catch (ApiException $error) { $caught = $error; }
+    expect(isset($caught) && $caught->status === $status && $caught->errorCode === $code, $code . ' rejected safely');
+}
+
+final class Browser
+{
+    public string $cookie = '';
+    public function __construct(private readonly string $base)
+    {
+    }
+    public function request(string $method, string $path, ?array $payload = null, ?string $token = null, array $extra = [], ?string $raw = null): array
+    {
+        $headers = ['Accept' => 'application/json'];
+        if ($payload !== null || $raw !== null) { $headers['Content-Type'] = 'application/json'; }
+        if ($token !== null) { $headers['X-CSRF-Token'] = $token; }
+        if ($this->cookie !== '') { $headers['Cookie'] = 'VOLTIXSESSID=' . $this->cookie; }
+        $headers = array_replace($headers, $extra);
+        $lines = [];
+        foreach ($headers as $name => $value) { $lines[] = $name . ': ' . $value; }
+        $context = stream_context_create(['http' => ['method' => $method, 'header' => implode("\r\n", $lines),
+            'content' => $raw ?? ($payload === null ? '' : json_encode($payload, JSON_THROW_ON_ERROR)),
+            'timeout' => 10, 'ignore_errors' => true, 'follow_location' => 0]]);
+        $body = file_get_contents($this->base . $path, false, $context);
+        if ($body === false || !isset($http_response_header)) { throw new RuntimeException('FAIL: HTTP response available'); }
+        preg_match('~^HTTP/\S+ (\d+)~', $http_response_header[0], $status);
+        foreach ($http_response_header as $header) {
+            if (preg_match('/^Set-Cookie: VOLTIXSESSID=([^;]*)/i', $header, $cookie)) {
+                $this->cookie = $cookie[1] === 'deleted' ? '' : $cookie[1];
+            }
+        }
+        return ['status' => (int) $status[1], 'body' => $body, 'json' => $body === '' ? null : json_decode($body, true, flags: JSON_THROW_ON_ERROR),
+            'headers' => implode("\n", $http_response_header)];
+    }
+    public function login(string $email, #[SensitiveParameter] string $password): array
+    {
+        $csrf = $this->request('GET', '/api/auth/csrf')['json']['data']['csrf_token'];
+        return $this->request('POST', '/api/auth/login', ['email' => $email, 'password' => $password], $csrf);
+    }
+}
+
+try {
+    $pdo = TestDatabase::connect();
+    $users = new PostgresUsers($pdo);
+    $setup = new InitialAdmin($users);
+    $adminEmail = 'foundation-admin@voltix.test';
+    $adminPassword = bin2hex(random_bytes(16));
+    $replacement = bin2hex(random_bytes(16));
+    $staffPassword = bin2hex(random_bytes(16));
+    $stage = 'Admin setup';
+    expect($setup->initialize($adminEmail, 'TEST-ADMIN', 'Foundation Admin', $adminPassword)['result'] === 'created', 'first Admin created');
+    $admin = $users->findByEmail($adminEmail);
+    expect(password_verify($adminPassword, $admin['password_hash']), 'Admin hash accepted by PostgreSQL and PHP');
+    expect($setup->initialize($adminEmail, '', '', $replacement)['result'] === 'unchanged', 'repeat setup cannot reset implicitly');
+    expect(password_verify($adminPassword, $users->findByEmail($adminEmail)['password_hash']), 'implicit setup preserves existing password');
+    expect($setup->initialize($adminEmail, '', '', $replacement, true)['result'] === 'password_initialized', 'explicit Admin reset');
+    $adminPassword = $replacement;
+    $version = $users->findByEmail($adminEmail)['updated_at'];
+    expect($setup->initialize($adminEmail, '', '', $adminPassword, true)['result'] === 'unchanged'
+        && $users->findByEmail($adminEmail)['updated_at'] === $version, 'same password reset idempotent');
+    apiError(static fn () => $setup->initialize('another-admin@voltix.test', 'TEST-OTHER', 'Other', $adminPassword), 409, 'ADMIN_ALREADY_EXISTS');
+    apiError(static fn () => $setup->initialize('missing-admin@voltix.test', '', '', $adminPassword, true), 404, 'USER_NOT_FOUND');
+
+    $stage = 'database authentication and employee services';
+    session_save_path(getenv('VOLTIX_TEST_CLUSTER'));
+    $session = new NativeSession(new SessionConfig(false));
+    $auth = new AuthService($users, $session);
+    apiError(static fn () => $auth->current(), 401, 'UNAUTHENTICATED');
+    apiError(static fn () => $auth->login(['email' => $adminEmail, 'password' => bin2hex(random_bytes(16))]), 401, 'INVALID_CREDENTIALS');
+    apiError(static fn () => $auth->login(['email' => 'missing@voltix.test', 'password' => $adminPassword]), 401, 'INVALID_CREDENTIALS');
+    $login = $auth->login(['email' => strtoupper($adminEmail), 'password' => $adminPassword]);
+    expect(in_array('users:write', $login['permissions'], true) && !isset($login['user']['password_hash']), 'Admin catalog permissions and safe projection');
+    $actor = $auth->current();
+    expect($actor['last_active_at'] !== null, 'login records activity');
+    $employees = new EmployeeService($users);
+    $staff = $employees->create($actor, ['employee_code' => 'TEST-STAFF', 'name' => 'Foundation Staff', 'email' => 'foundation-staff@voltix.test',
+        'password' => $staffPassword, 'role_code' => 'staff']);
+    $staffId = $staff['id'];
+    expect(is_string($staffId) && !isset($staff['password'], $staff['password_hash']), 'employee creation hides credentials');
+    $stored = $users->findById($staffId);
+    expect($stored['password_hash'] !== $staffPassword && password_verify($staffPassword, $stored['password_hash']), 'employee password stored as valid hash');
+    $staffActor = $stored + ['permissions' => $users->permissions('staff')];
+    expect(count($staffActor['permissions']) === 8 && !in_array('users:write', $staffActor['permissions'], true), 'existing Staff permission catalog reused');
+    apiError(static fn () => $employees->update($staffActor, $staffId, ['role_code' => 'admin']), 403, 'FORBIDDEN');
+    apiError(static fn () => $employees->create($staffActor, []), 403, 'FORBIDDEN');
+    apiError(static fn () => $setup->initialize($staff['email'], '', '', $adminPassword, true), 409, 'ADMIN_SETUP_CONFLICT');
+    apiError(static fn () => $employees->update($actor, (string) $actor['id'], ['role_code' => 'staff']), 409, 'SELF_REMOVAL_FORBIDDEN');
+    apiError(static fn () => $employees->update($actor, (string) $actor['id'], ['status' => 'suspended']), 409, 'SELF_REMOVAL_FORBIDDEN');
+    expect($employees->list($actor, ['q' => "%' OR 1=1 --"])['total'] === 0, 'search injection treated literally');
+    expect($employees->list($actor, ['q' => 'Foundation', 'role_code' => 'staff'])['total'] === 1, 'employee search and role filtering');
+    expect($employees->list($actor, ['page' => '2', 'per_page' => '1'])['items'][0]['id'] === $staffId, 'stable pagination');
+    apiError(static fn () => $employees->create($actor, ['employee_code' => 'TEST-DUPLICATE', 'name' => 'Duplicate', 'email' => strtoupper($staff['email']),
+        'password' => $staffPassword, 'role_code' => 'staff']), 409, 'DUPLICATE_RECORD');
+    expect(!$pdo->inTransaction(), 'failed write transaction rolled back');
+    $employees->update($actor, $staffId, ['phone' => '+20 100 555 0000']);
+    expect($users->findById($staffId)['phone'] === '+20 100 555 0000', 'employee update persists');
+    $stage = 'database transaction guarantees';
+    expect(Transaction::run($pdo, static fn (PDO $db) => $db->query('SHOW transaction_isolation')->fetchColumn()) === 'read committed', 'READ COMMITTED enforced');
+    $before = $employees->list($actor, [])['total'];
+    try {
+        Transaction::run($pdo, static function () use ($users, $stored): void {
+            $users->create(['employee_code' => 'TEST-ROLLBACK', 'name' => 'Rollback', 'email' => 'rollback@voltix.test',
+                'password_hash' => $stored['password_hash'], 'role_code' => 'staff', 'status' => 'active', 'phone' => '']);
+            throw new RuntimeException('test rollback');
+        });
+    } catch (RuntimeException) { /* Expected rollback. */ }
+    expect($employees->list($actor, [])['total'] === $before && $users->findByEmail('rollback@voltix.test') === null, 'failed transaction leaves no employee');
+    try {
+        Transaction::run($pdo, static function (PDO $db) use ($actor): void {
+            $statement = $db->prepare("INSERT INTO voltix.sales(cashier_id, payment_method) VALUES (:actor, 'card')");
+            $statement->execute(['actor' => $actor['id']]);
+        });
+        expect(false, 'deferred commit failure rejected');
+    } catch (PDOException $error) { expect($error->getCode() === '23514', 'deferred commit failure caught'); }
+    expect(!$pdo->inTransaction() && (int) $pdo->query('SELECT count(*) FROM voltix.sales')->fetchColumn() === 0, 'deferred failure leaves no draft');
+    try {
+        Transaction::run($pdo, static function (PDO $db) use ($actor): void {
+            $statement = $db->prepare("UPDATE voltix.users SET status = 'suspended' WHERE id = :id");
+            $statement->execute(['id' => $actor['id']]);
+        });
+        expect(false, 'last Admin retained');
+    } catch (PDOException $error) { expect($error->getCode() === '23514', 'database last-Admin trigger remains authoritative'); }
+    $legacyPassword = bin2hex(random_bytes(4));
+    $legacyHash = password_hash($legacyPassword, PASSWORD_BCRYPT, ['cost' => 10]);
+    $users->create(['employee_code' => 'TEST-LEGACY', 'name' => 'Legacy Account', 'email' => 'legacy@voltix.test',
+        'password_hash' => $legacyHash, 'role_code' => 'staff', 'status' => 'active', 'phone' => '']);
+    expect($auth->login(['email' => 'legacy@voltix.test', 'password' => $legacyPassword])['user']['role_code'] === 'staff',
+        'legacy password can sign in despite new-account minimum');
+    $upgraded = $users->findByEmail('legacy@voltix.test')['password_hash'];
+    expect($upgraded !== $legacyHash && password_verify($legacyPassword, $upgraded) && !\Voltix\Auth\Passwords::needsRehash($upgraded),
+        'legacy hash upgraded through real database login');
+    $session->destroy();
+
+    $stage = 'HTTP server startup';
+    $socket = stream_socket_server('tcp://127.0.0.1:0');
+    $address = stream_socket_get_name($socket, false);
+    fclose($socket);
+    $port = substr($address, strrpos($address, ':') + 1);
+    $base = 'http://127.0.0.1:' . $port;
+    $server = proc_open([PHP_BINARY, '-d', 'display_errors=0', '-d', 'display_startup_errors=0', '-d', 'expose_php=0',
+        '-d', 'session.save_path=' . getenv('VOLTIX_TEST_CLUSTER'), '-S', '127.0.0.1:' . $port,
+        '-t', dirname(__DIR__) . '/public', __DIR__ . '/http-router.php'],
+        [0 => ['pipe', 'r'], 1 => ['file', getenv('VOLTIX_TEST_CLUSTER') . '/http.log', 'a'],
+            2 => ['file', getenv('VOLTIX_TEST_CLUSTER') . '/http.log', 'a']], $pipes, dirname(__DIR__, 2), null,
+        ['bypass_shell' => true, 'create_no_window' => true]);
+    expect(is_resource($server), 'HTTP test server started');
+    fclose($pipes[0]);
+    $ready = false;
+    for ($attempt = 0; $attempt < 50; $attempt++) {
+        $probe = @stream_socket_client('tcp://127.0.0.1:' . $port, $errno, $error, 0.1);
+        if ($probe !== false) { fclose($probe); $ready = true; break; }
+        usleep(100000);
+    }
+    expect($ready, 'HTTP server became ready');
+    $browser = new Browser($base);
+    $stage = 'HTTP routing and anonymous access';
+    expect($browser->request('GET', '/api/health')['json'] === ['success' => true, 'data' => ['status' => 'ok']], 'health contract preserved');
+    $head = $browser->request('HEAD', '/api/health');
+    expect($head['status'] === 200 && $head['body'] === '', 'HEAD emits no body');
+    expect(str_contains(strtolower($head['headers']), 'cache-control: no-store') && str_contains(strtolower($head['headers']), 'x-content-type-options: nosniff'), 'security headers emitted');
+    foreach (['/.env', '/.git/config', '/database/schema.sql', '/backend/tests/http-router.php', '/api/products', '/api/sales'] as $path) {
+        $result = $browser->request('GET', $path);
+        expect($result['status'] === 404 && !str_contains($result['headers'], 'Set-Cookie'), 'unknown/private routes remain inaccessible');
+    }
+    $method = $browser->request('POST', '/api/health');
+    expect($method['status'] === 405 && str_contains($method['headers'], 'Allow: GET, HEAD'), 'HTTP method restrictions');
+    foreach (['GET', 'POST', 'PATCH', 'DELETE'] as $method) {
+        $path = in_array($method, ['PATCH', 'DELETE'], true) ? '/api/users/' . $staffId : '/api/users';
+        expect($browser->request($method, $path, extra: ['X-Role' => 'admin', 'X-User-Id' => $actor['id']])['status'] === 401, 'anonymous employee endpoints rejected');
+    }
+    expect($browser->request('GET', '/api/auth/me')['status'] === 401, 'anonymous current user rejected');
+    $browser->cookie = str_repeat('a', 32);
+    $csrfResponse = $browser->request('GET', '/api/auth/csrf');
+    $csrf = $csrfResponse['json']['data']['csrf_token'];
+    expect($browser->cookie !== str_repeat('a', 32), 'strict sessions reject attacker-selected identifier');
+    expect(str_contains($csrfResponse['headers'], 'HttpOnly') && str_contains($csrfResponse['headers'], 'SameSite=Strict')
+        && str_contains($csrfResponse['headers'], 'path=/api'), 'HTTP cookie flags');
+    $anonymousCookie = $browser->cookie;
+    expect($browser->request('POST', '/api/auth/login', ['email' => $adminEmail, 'password' => $adminPassword])['json']['error']['code'] === 'CSRF_FAILED', 'login CSRF required');
+    expect($browser->request('POST', '/api/auth/login', token: $csrf, raw: '{')['status'] === 400, 'HTTP malformed JSON rejected');
+    expect($browser->request('POST', '/api/auth/login', token: $csrf, extra: ['Content-Type' => 'text/plain'], raw: '{}')['status'] === 415, 'HTTP content type enforced');
+    $invalid = $browser->request('POST', '/api/auth/login', ['email' => $adminEmail, 'password' => bin2hex(random_bytes(16))], $csrf);
+    $missing = $browser->request('POST', '/api/auth/login', ['email' => 'missing@voltix.test', 'password' => $adminPassword], $csrf);
+    expect($invalid['status'] === 401 && $invalid['json'] === $missing['json'], 'unknown and invalid credentials use same error');
+    expect($browser->request('POST', '/api/auth/login', ['email' => $adminEmail, 'password' => $adminPassword, 'role_code' => 'admin'], $csrf)['status'] === 422, 'login rejects caller-selected identity fields');
+    $stage = 'HTTP login and sessions';
+    $result = $browser->request('POST', '/api/auth/login', ['email' => $adminEmail, 'password' => $adminPassword], $csrf);
+    expect($result['status'] === 200 && $result['json']['data']['user']['id'] === (string) $actor['id'], 'HTTP Admin login');
+    $adminToken = $result['json']['data']['csrf_token'];
+    expect($browser->cookie !== $anonymousCookie && $adminToken !== $csrf, 'HTTP login rotates session and CSRF');
+    expect(!str_contains($result['body'], $adminPassword) && !str_contains($result['body'], 'password_hash'), 'login response excludes credentials');
+    $old = new Browser($base);
+    $old->cookie = $anonymousCookie;
+    expect($old->request('GET', '/api/auth/me')['status'] === 401, 'pre-login identifier cannot be replayed');
+    $querySession = new Browser($base);
+    expect($querySession->request('GET', '/api/auth/me?VOLTIXSESSID=' . $browser->cookie)['status'] === 401, 'URL session IDs ignored');
+    expect($browser->request('GET', '/api/auth/me')['json']['data']['user']['role_code'] === 'admin', 'current user resolves database role');
+    expect($browser->request('POST', '/api/auth/logout', token: $csrf)['status'] === 403
+        && $browser->request('GET', '/api/auth/me')['status'] === 200, 'old CSRF cannot log out authenticated user');
+    $stage = 'HTTP employee administration';
+    $created = $browser->request('POST', '/api/users', ['employee_code' => 'HTTP-STAFF', 'name' => 'HTTP Staff', 'email' => 'http-staff@voltix.test',
+        'role_code' => 'staff', 'password' => $staffPassword], $adminToken);
+    expect($created['status'] === 201 && str_contains($created['headers'], 'Location: /api/users/'), 'HTTP employee creation');
+    $httpId = $created['json']['data']['user']['id'];
+    expect(!str_contains($created['body'], 'password_hash') && !str_contains($created['body'], $staffPassword), 'employee output excludes passwords');
+    expect($browser->request('GET', '/api/users/' . $httpId)['status'] === 200, 'HTTP retrieve employee');
+    expect($browser->request('GET', '/api/users?role_code=staff&per_page=1')['json']['data']['per_page'] === 1, 'HTTP directory pagination');
+    expect($browser->request('GET', '/api/users?q%5B%5D=bad')['status'] === 422, 'array query values rejected');
+    expect($browser->request('GET', '/api/users/9223372036854775808')['status'] === 422, 'overflow bigint rejected');
+    expect($browser->request('GET', '/api/users/9223372036854775807')['status'] === 404, 'missing employee returns 404');
+    expect($browser->request('PATCH', '/api/users/' . $httpId, ['role_code' => 'superadmin'], $adminToken)['status'] === 422, 'HTTP role validation');
+    expect($browser->request('PATCH', '/api/users/' . $httpId, ['password_hash' => 'injected'], $adminToken)['status'] === 422, 'hash mass assignment rejected');
+    expect($browser->request('PATCH', '/api/users/' . $httpId, ['name' => 'Updated HTTP Staff', 'phone' => '+20 100 555 1111'], $adminToken)['status'] === 200, 'HTTP employee update');
+    expect($browser->request('PATCH', '/api/users/' . $httpId, ['email' => strtoupper($adminEmail)], $adminToken)['status'] === 409, 'case-insensitive unique email conflict');
+    expect($browser->request('PATCH', '/api/users/' . $actor['id'], ['status' => 'suspended'], $adminToken)['json']['error']['code'] === 'SELF_REMOVAL_FORBIDDEN', 'HTTP self-suspension blocked');
+    $staffBrowser = new Browser($base);
+    $staffLogin = $staffBrowser->login('http-staff@voltix.test', $staffPassword);
+    expect($staffLogin['status'] === 200 && !in_array('users:write', $staffLogin['json']['data']['permissions'], true), 'HTTP Staff login');
+    $staffToken = $staffLogin['json']['data']['csrf_token'];
+    foreach ([['GET', '/api/users'], ['GET', '/api/users/' . $actor['id']], ['POST', '/api/users'],
+        ['PATCH', '/api/users/' . $httpId], ['DELETE', '/api/users/' . $actor['id']]] as [$method, $path]) {
+        $response = $staffBrowser->request($method, $path, ['role_code' => 'admin', 'user_id' => $actor['id'], 'permissions' => ['users:write']], $staffToken,
+            ['X-Role' => 'admin', 'X-User-Id' => $actor['id']]);
+        expect($response['status'] === 403 && $response['json']['error']['code'] === 'FORBIDDEN', 'Staff cannot impersonate Admin on any employee method');
+    }
+    expect($users->findById($httpId)['role_code'] === 'staff', 'impersonation attempts leave database role unchanged');
+    expect($browser->request('DELETE', '/api/users/' . $httpId, token: $adminToken)['json']['data']['user']['status'] === 'suspended', 'DELETE suspends employee');
+    expect($users->findById($httpId) !== null && $staffBrowser->request('GET', '/api/auth/me')['status'] === 401, 'deactivation retains history and revokes session');
+    $suspendedLogin = $staffBrowser->login('http-staff@voltix.test', $staffPassword);
+    expect($suspendedLogin['status'] === 401 && $suspendedLogin['json'] === $invalid['json'], 'suspended account uses generic credential error');
+    expect($browser->request('PATCH', '/api/users/' . $httpId, ['status' => 'active'], $adminToken)['status'] === 200, 'employee reactivation');
+    expect($staffBrowser->request('GET', '/api/auth/me')['status'] === 401, 'reactivation does not resurrect old session');
+    $staffLogin = $staffBrowser->login('http-staff@voltix.test', $staffPassword);
+    expect($staffLogin['status'] === 200, 'reactivated employee can sign in again');
+    expect($browser->request('DELETE', '/api/users/' . $httpId, token: $adminToken)['status'] === 200, 'suspend without touching existing session');
+    expect($browser->request('PATCH', '/api/users/' . $httpId, ['status' => 'active'], $adminToken)['status'] === 200, 'reactivate before old session is used');
+    expect($staffBrowser->request('GET', '/api/auth/me')['status'] === 401, 'fast suspend/reactivate cycle still revokes unused old session');
+    expect($staffBrowser->login('http-staff@voltix.test', $staffPassword)['status'] === 200, 'fresh login required after suspension cycle');
+    $newStaffPassword = bin2hex(random_bytes(16));
+    expect($browser->request('PATCH', '/api/users/' . $httpId, ['password' => $newStaffPassword], $adminToken)['status'] === 200, 'Admin resets employee password');
+    expect($staffBrowser->request('GET', '/api/auth/me')['status'] === 401, 'password reset revokes employee session');
+    expect($staffBrowser->login('http-staff@voltix.test', $staffPassword)['status'] === 401, 'old password rejected after reset');
+    expect($staffBrowser->login('http-staff@voltix.test', $newStaffPassword)['status'] === 200, 'new password accepted');
+    expect($browser->request('PATCH', '/api/users/' . $httpId, ['role_code' => 'admin'], $adminToken)['status'] === 200, 'Admin can explicitly assign an Admin role');
+    expect($staffBrowser->request('GET', '/api/auth/me')['status'] === 401, 'role change requires fresh login');
+    expect($browser->request('PATCH', '/api/users/' . $httpId, ['role_code' => 'staff'], $adminToken)['status'] === 200, 'Admin can demote another employee');
+    $stage = 'HTTP logout and errors';
+    $adminReplay = $browser->cookie;
+    expect($browser->request('POST', '/api/auth/logout', token: $adminToken)['json']['data']['logged_out'] === true, 'HTTP logout');
+    expect($browser->cookie === '' && $browser->request('GET', '/api/auth/me')['status'] === 401, 'logout expires browser cookie');
+    $old->cookie = $adminReplay;
+    expect($old->request('GET', '/api/auth/me')['status'] === 401, 'logged-out identifier cannot be replayed');
+    $loggedAgain = $browser->login($adminEmail, $adminPassword);
+    expect($loggedAgain['status'] === 200, 'sign in after logout');
+    $secondAdminBrowser = new Browser($base);
+    expect($secondAdminBrowser->login($adminEmail, $adminPassword)['status'] === 200, 'new Admin sign-in succeeds');
+    expect($browser->request('GET', '/api/auth/me')['status'] === 401, 'new sign-in expires older account session');
+    $failure = $browser->request('GET', '/api/test/error');
+    expect($failure['status'] === 500 && $failure['json']['error']['code'] === 'INTERNAL_ERROR'
+        && !str_contains($failure['body'], 'sentinel'), 'unexpected error sanitized');
+    expect((int) $pdo->query("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'voltix' AND table_type = 'BASE TABLE'")->fetchColumn() === 16,
+        'existing sixteen-table schema preserved');
+    echo $checks . " local PostgreSQL and HTTP integration checks passed.\n";
+} catch (Throwable $error) {
+    fwrite(STDERR, 'Integration checks stopped during ' . $stage . '. '
+        . ($error instanceof RuntimeException && str_starts_with($error->getMessage(), 'FAIL:') ? $error->getMessage() : 'Exception type: ' . $error::class . '. No native exception details printed.') . "\n");
+    $failed = true;
+} finally {
+    if (session_status() === PHP_SESSION_ACTIVE) { session_write_close(); }
+    if (is_resource($server)) { proc_terminate($server); proc_close($server); }
+}
+exit(isset($failed) ? 1 : 0);
