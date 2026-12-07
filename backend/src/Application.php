@@ -6,26 +6,54 @@ namespace Voltix;
 
 use Closure;
 use RuntimeException;
+use PDOException;
+use Voltix\Database\ConnectionFailure;
+use Voltix\Database\Errors;
+use Voltix\Http\ApiException;
+use Voltix\Http\Context;
 use Voltix\Http\JsonResponse;
+use Voltix\Http\Request;
+use Voltix\Http\Router;
+
+require_once dirname(__DIR__) . '/autoload.php';
 
 final class Application
 {
-    /** The callback performs the real SELECT 1 in production and is replaceable in offline tests. */
-    public function __construct(private readonly Closure $checkDatabase)
+    private readonly Router $router;
+
+    /** Supplied routers own their registration; retain the original standalone health-only API. */
+    public function __construct(private readonly Closure $checkDatabase, ?Router $router = null)
     {
+        $this->router = $router ?? new Router(static fn () => null, static fn () => null);
+        if ($router === null) {
+            $this->router->add('GET', '/api/health', fn (Context $context): JsonResponse => $this->health(), public: true);
+        }
     }
 
-    public function handle(string $method, string $requestTarget): JsonResponse
+    public function handle(string $method, string $requestTarget, array $headers = [], string $body = ''): JsonResponse
     {
-        $path = parse_url($requestTarget, PHP_URL_PATH);
-        if ($path !== '/api/health') {
-            return JsonResponse::error('NOT_FOUND', 'Endpoint not found.', 404);
+        try {
+            return $this->dispatch(new Request($method, $requestTarget, $headers, $body));
+        } catch (ApiException $error) {
+            return $error->response();
         }
+    }
 
-        if ($method !== 'GET' && $method !== 'HEAD') {
-            return JsonResponse::error('METHOD_NOT_ALLOWED', 'Method not allowed.', 405, ['Allow' => 'GET, HEAD']);
+    public function dispatch(Request $request): JsonResponse
+    {
+        try {
+            return $this->router->dispatch($request);
+        } catch (ApiException $error) {
+            return $error->response();
+        } catch (ConnectionFailure) {
+            return ApiException::unavailable()->response();
+        } catch (PDOException $error) {
+            return Errors::translate($error)->response();
         }
+    }
 
+    private function health(): JsonResponse
+    {
         try {
             ($this->checkDatabase)();
         } catch (RuntimeException) {

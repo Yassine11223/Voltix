@@ -13,14 +13,18 @@ final class JsonResponse
     ) {
     }
 
-    public static function success(array $data, int $status = 200): self
+    public static function success(array $data, int $status = 200, array $headers = []): self
     {
-        return new self($status, ['success' => true, 'data' => $data]);
+        return new self($status, ['success' => true, 'data' => $data], $headers);
     }
 
-    public static function error(string $code, string $message, int $status, array $headers = []): self
+    public static function error(string $code, string $message, int $status, array $headers = [], array $fields = []): self
     {
-        return new self($status, ['success' => false, 'error' => ['code' => $code, 'message' => $message]], $headers);
+        $error = ['code' => $code, 'message' => $message];
+        if ($fields !== []) {
+            $error['fields'] = $fields;
+        }
+        return new self($status, ['success' => false, 'error' => $error], $headers);
     }
 
     public function send(bool $headOnly = false): void
@@ -32,6 +36,7 @@ final class JsonResponse
         header('Content-Type: application/json; charset=utf-8');
         header('Cache-Control: no-store');
         header('X-Content-Type-Options: nosniff');
+        header('Referrer-Policy: no-referrer');
         foreach ($this->headers as $name => $value) {
             header($name . ': ' . $value);
         }

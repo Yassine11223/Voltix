@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Voltix\Http\JsonResponse;
+use Voltix\Http\ApiException;
+use Voltix\Http\Request;
 
 ini_set('display_errors', '0');
 ini_set('display_startup_errors', '0');
@@ -26,8 +28,13 @@ try {
     }
 
     $application = require dirname(__DIR__) . '/bootstrap.php';
-    $response = $application->handle($_SERVER['REQUEST_METHOD'] ?? 'GET', $_SERVER['REQUEST_URI'] ?? '/');
+    $response = $application->dispatch(Request::fromGlobals());
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
     $response->send(($_SERVER['REQUEST_METHOD'] ?? '') === 'HEAD');
+} catch (ApiException $error) {
+    $error->response()->send(($_SERVER['REQUEST_METHOD'] ?? '') === 'HEAD');
 } catch (Throwable) {
     error_log('Voltix API: an unexpected server error occurred.');
     JsonResponse::error('INTERNAL_ERROR', 'An internal server error occurred.', 500)
