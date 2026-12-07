@@ -4,7 +4,7 @@ Dependency-free PHP 8.2+ backend, developed and tested on PHP 8.4. It reuses the
 
 Implemented: centralized routing, method handling, login/logout/current user, native PHP sessions, CSRF protection, database-backed Admin/Staff authorization, employee CRUD with suspension, safe Admin initialization, validation, JSON errors and transaction helpers. Health retains its original `GET /api/health` response and verified-TLS `SELECT 1` behavior.
 
-Products, categories, stock, suppliers, purchasing/receiving, settings, POS, sales, returns, dashboard and reports are **contracts only**. Their routes remain 404 until their owners implement them. [API-CONTRACTS.md](API-CONTRACTS.md) contains every planned route, input/output shape, permission and ownership rule.
+This branch also implements POS checkout, sales and return history, receipts, dashboard metrics, five reports and their CSV exports. Products, categories, stock management, suppliers, receiving and settings APIs are on Hossam's separate development branch. See the endpoint tables, payloads, permissions and retry behavior in [API-CONTRACTS.md](API-CONTRACTS.md).
 
 Health is explicitly registered as a public route in `routes.php`. It calls `Services::checkDatabase()` and the existing connection's shared `SELECT 1` probe; it neither authenticates nor starts a session. The original standalone health-only `Application` remains compatible, while a supplied router owns its own route registration. `tests/health.php` checks the registry before constructing Application so constructor side effects cannot mask a missing health endpoint.
 
@@ -20,6 +20,7 @@ Health is explicitly registered as a public route in `routes.php`. It calls `Ser
 | `src/Database/` | Existing PDO connection/diagnostics, SQLSTATE translation and READ COMMITTED transaction helper |
 | `src/Auth/` | Hash policy, authentication, permission checks and native session implementation |
 | `src/Users/` | PostgreSQL employee repository, validation/projection, employee service and initial Admin service |
+| `src/Commerce/` | Checkout, refunds, document history and receipts, scoped dashboard and reports |
 | `src/Services.php` | Lazy shared connection, session and application services; explicit dependency injection for tests |
 | `bin/init-admin.php`, `bin/init-admin.ps1` | CLI-only Admin initialization with password through stdin/hidden Windows prompt |
 | `bin/diagnose-db.php` | Existing private read-only TLS/SELECT 1 diagnostic |
@@ -86,17 +87,17 @@ Secure defaults use HTTPS cookies. Forwarded headers never disable cookie protec
 Offline checks do **not** load `.env`, connect to Neon or execute SQL:
 
 ```powershell
-& backend/bin/check.ps1 -PhpPath $phpPath
+powershell -NoProfile -ExecutionPolicy Bypass -File .\backend\bin\check.ps1 -PhpPath $phpPath
 ```
 
 Run the full safe local PostgreSQL and HTTP suite when PostgreSQL binaries are installed:
 
 ```powershell
-& backend/bin/check.ps1 -PhpPath $phpPath -Integration `
+powershell -NoProfile -ExecutionPolicy Bypass -File .\backend\bin\check.ps1 -PhpPath $phpPath -Integration `
     -PostgresBin 'C:\Program Files\PostgreSQL\18\bin'
 ```
 
-This creates a new temporary cluster on a random loopback port, installs the existing schema **only there**, exercises real authentication/employee HTTP flows, and runs the existing 95 SQL assertions. It never loads `.env` or contacts Neon. The test connector verifies database name, loopback address and the generated cluster's actual data directory before mutations. The cluster is stopped and its verified temporary directory removed after success. Failed-run files are retained outside the repository for diagnosis. No existing PostgreSQL service/database is reused. Production has no test DSN/TLS bypass or test endpoint.
+This creates a temporary cluster on a random loopback port, installs the existing schema there, exercises authentication, employees and the commerce HTTP endpoints, and runs the existing 95 SQL assertions. Two independent database connections contend for the last unit during checkout and again during a refund. The test connector verifies the database name, loopback address and generated cluster's actual data directory before mutations. The runner stops the cluster and removes its verified temporary directory after success. Failed-run files are retained for diagnosis.
 
 Start local HTTP development with process-only overrides (the existing private `.env` does not need editing):
 
@@ -155,7 +156,7 @@ Creation requires employee code/name and refuses a second active Admin. Existing
 - Native sessions use strict IDs, cookie-only transport, HttpOnly, SameSite=Strict, Secure by default, explicit idle/absolute timeouts and login ID/token rotation. Account changes/new login revoke older sessions; suspended accounts cannot log in. Logout destroys server state and cookie.
 - All cookie-authorized writes, including login/logout, require a session-bound `X-CSRF-Token`. Authorization runs before parsing protected write payloads. Employee route and service checks both enforce Admin plus users:write. Self-removal and last-Admin rules are preserved. Deactivation sets suspended without losing historical FKs.
 - JSON errors never expose/log native SQL/libpq exception messages, SQL parameters, hashes, passwords or traces. Database errors are translated by SQLSTATE. Unknown paths and disallowed methods do not open a database or session. Shared validators reject readonly/unknown fields and malformed values.
-- Hossam/Yahia should use route registration, Context, Services, Validator, JsonResponse, ApiException and Transaction from this foundation. API contracts explain own/all permissions, row filtering, secret/cost projections, document posting and retry limitations. No business module was implemented here.
+- Commerce uses the shared connection, router, validators and transaction helper. The actor recheck and CSV response are compatible with Hossam's inventory branch. Product locks follow the same order used by receiving and stock adjustments.
 
 The PHP session and hash behavior follows the [PHP session security guidance](https://www.php.net/manual/en/session.security.ini.php) and [password hashing documentation](https://www.php.net/manual/en/function.password-hash.php). This repository contains no deployment, HTTPS proxy, login rate-limit service or operational backup/restore system.
 
@@ -178,4 +179,6 @@ On 2026-12-07, after the health-registration fix, all 37 PHP files passed syntax
 
 The new suites cover routing/methods/static precedence, JSON input/errors, hash policy and legacy rehash, secure native sessions/expiry, CSRF, catalog permissions, employee create/read/update/suspension, impersonation attempts, session replay/revocation (including a fast suspend/reactivate cycle), Admin setup repeatability, exact database behavior and rollback/deferred constraints. The integration runner also executes the existing SQL verifier in its fresh local cluster. Run `bin/check.ps1 -Integration` to reproduce the automated suites.
 
-Not claimed: authenticated write tests against Neon, production HTTPS/proxy/browser integration, PostgreSQL 16/17 execution, frontend regression tests, business-module tests or public deployment. The frontend still uses browser storage and needs a separate adapter. Hossam/Yahia still need to implement their documented modules. Private Admin initialization on the hosted review database is intentionally left to the operator choosing the password.
+The foundation's historical results above predate the commerce modules. Run `bin/check.ps1 -Integration` to test the current checkout, returns and reporting implementation. The browser prototype needs an API adapter. Hosted credentials and private Admin initialization belong to the deployment operator.
+
+On 2026-12-08, the commerce branch passed syntax checks for 47 PHP files, 203 offline checks, 267 PostgreSQL and HTTP integration checks, and the 95 existing SQL assertions on PHP 8.4.28 and PostgreSQL 18.7. The integration run used a disposable local cluster and the documented limited runtime grants. The Neon diagnostic returned `CONFIG_MISSING` in this checkout before opening a connection.

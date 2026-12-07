@@ -57,13 +57,18 @@ final class Request
         return $this->headers[strtolower($name)] ?? '';
     }
 
+    public function hasHeader(string $name): bool
+    {
+        return array_key_exists(strtolower($name), $this->headers);
+    }
+
     public function isWrite(): bool
     {
         return !in_array($this->method, ['GET', 'HEAD', 'OPTIONS'], true);
     }
 
     /** API write payloads are JSON objects, never form fields or a caller's identity. */
-    public function json(): array
+    public function json(?string $objectList = null): array
     {
         if (strlen($this->body) > self::MAX_BODY) {
             throw new ApiException(413, 'PAYLOAD_TOO_LARGE', 'The request body is too large.');
@@ -72,14 +77,26 @@ final class Request
             throw new ApiException(415, 'UNSUPPORTED_MEDIA_TYPE', 'Use Content-Type: application/json.');
         }
         try {
-            $value = json_decode($this->body, true, 32, JSON_THROW_ON_ERROR);
+            $value = json_decode($this->body, $objectList === null, 32, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
             throw new ApiException(400, 'INVALID_JSON', 'The request body must contain valid JSON.');
         }
-        if (!is_array($value) || !str_starts_with(ltrim($this->body), '{')) {
+        if (!str_starts_with(ltrim($this->body), '{')) {
             throw new ApiException(400, 'INVALID_JSON', 'The request body must be a JSON object.');
         }
-        return $value;
+        if ($objectList !== null && isset($value->$objectList)) {
+            // Associative decoding alone also accepts {"0":{...}} as a line array.
+            if (!is_array($value->$objectList)) {
+                throw ApiException::validation([$objectList => 'Use a JSON array of objects.']);
+            }
+            foreach ($value->$objectList as $index => $line) {
+                if (!$line instanceof \stdClass) {
+                    throw ApiException::validation([$objectList => 'Each item must be a JSON object.']);
+                }
+                $value->{$objectList}[$index] = (array) $line;
+            }
+        }
+        return (array) $value;
     }
 
     public function requireEmptyBody(): void
