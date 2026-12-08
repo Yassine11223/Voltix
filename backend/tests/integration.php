@@ -57,8 +57,10 @@ final class Browser
                 $this->cookie = $cookie[1] === 'deleted' ? '' : $cookie[1];
             }
         }
-        return ['status' => (int) $status[1], 'body' => $body, 'json' => $body === '' ? null : json_decode($body, true, flags: JSON_THROW_ON_ERROR),
-            'headers' => implode("\n", $http_response_header)];
+        $responseHeaders = implode("\n", $http_response_header);
+        $isJson = preg_match('~^Content-Type:\s*application/json\b~im', $responseHeaders) === 1;
+        return ['status' => (int) $status[1], 'body' => $body, 'json' => $body !== '' && $isJson ? json_decode($body, true, flags: JSON_THROW_ON_ERROR) : null,
+            'headers' => $responseHeaders];
     }
     public function login(string $email, #[SensitiveParameter] string $password): array
     {
@@ -159,6 +161,27 @@ try {
         'legacy hash upgraded through real database login');
     $session->destroy();
 
+    $stage = 'limited runtime role on disposable database';
+    $pdo->exec(<<<'SQL'
+        CREATE ROLE voltix_test_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+        GRANT CONNECT ON DATABASE voltix_foundation_test TO voltix_test_runtime;
+        GRANT USAGE ON SCHEMA voltix TO voltix_test_runtime;
+        GRANT SELECT ON ALL TABLES IN SCHEMA voltix TO voltix_test_runtime;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA voltix TO voltix_test_runtime;
+        GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA voltix TO voltix_test_runtime;
+        GRANT INSERT, UPDATE, DELETE ON voltix.users, voltix.categories, voltix.suppliers, voltix.products,
+            voltix.supplier_requests, voltix.sales, voltix.sale_items, voltix.stock_receipts,
+            voltix.stock_receipt_items, voltix.returns, voltix.return_items TO voltix_test_runtime;
+        GRANT UPDATE ON voltix.store_settings TO voltix_test_runtime;
+        GRANT INSERT ON voltix.stock_movements TO voltix_test_runtime;
+        SQL);
+    $limited = TestDatabase::connectAsRuntime();
+    expect((int) $limited->query("SELECT (current_user = 'voltix_test_runtime'
+        AND NOT has_table_privilege('voltix.stock_movements', 'UPDATE')
+        AND NOT has_table_privilege('voltix.stock_movements', 'DELETE')
+        AND NOT has_schema_privilege('voltix', 'CREATE'))::int")->fetchColumn() === 1,
+        'HTTP and concurrent workers use a limited role without ledger mutation or schema creation privileges');
+    $limited = null;
     $stage = 'HTTP server startup';
     $socket = stream_socket_server('tcp://127.0.0.1:0');
     $address = stream_socket_get_name($socket, false);
@@ -186,7 +209,7 @@ try {
     $head = $browser->request('HEAD', '/api/health');
     expect($head['status'] === 200 && $head['body'] === '', 'HEAD emits no body');
     expect(str_contains(strtolower($head['headers']), 'cache-control: no-store') && str_contains(strtolower($head['headers']), 'x-content-type-options: nosniff'), 'security headers emitted');
-    foreach (['/.env', '/.git/config', '/database/schema.sql', '/backend/tests/http-router.php', '/api/products', '/api/sales'] as $path) {
+    foreach (['/.env', '/.git/config', '/database/schema.sql', '/backend/tests/http-router.php', '/api/products'] as $path) {
         $result = $browser->request('GET', $path);
         expect($result['status'] === 404 && !str_contains($result['headers'], 'Set-Cookie'), 'unknown/private routes remain inaccessible');
     }
@@ -252,6 +275,10 @@ try {
         expect($response['status'] === 403 && $response['json']['error']['code'] === 'FORBIDDEN', 'Staff cannot impersonate Admin on any employee method');
     }
     expect($users->findById($httpId)['role_code'] === 'staff', 'impersonation attempts leave database role unchanged');
+    $stage = 'HTTP commerce and concurrent posting';
+    require_once __DIR__ . '/commerce.php';
+    testCommerce($pdo, $browser, $staffBrowser, $adminToken, $staffToken, (string) $actor['id'], $httpId, new Browser($base));
+    $stage = 'HTTP employee deactivation';
     expect($browser->request('DELETE', '/api/users/' . $httpId, token: $adminToken)['json']['data']['user']['status'] === 'suspended', 'DELETE suspends employee');
     expect($users->findById($httpId) !== null && $staffBrowser->request('GET', '/api/auth/me')['status'] === 401, 'deactivation retains history and revokes session');
     $suspendedLogin = $staffBrowser->login('http-staff@voltix.test', $staffPassword);

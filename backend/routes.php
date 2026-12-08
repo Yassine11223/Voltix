@@ -10,6 +10,7 @@ use Voltix\Users\EmployeeInput;
 
 /** Business-module owners register routes here using the same services and middleware. */
 return static function (Router $router, Services $services): void {
+    \Voltix\Commerce\Routes::register($router, $services);
     $router->add('GET', '/api/health', static function (Context $context) use ($services): JsonResponse {
         $services->checkDatabase();
         return JsonResponse::success(['status' => 'ok']);
