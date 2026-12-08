@@ -34,7 +34,9 @@ final class SupplierRepository
         $count->execute($parameters);
         $statement = $this->connection->prepare('SELECT id, supplier_code, name, contact_person, phone, email, address, status, created_at, updated_at
             FROM voltix.suppliers' . $clause . ' ORDER BY name ASC, id ASC LIMIT :limit OFFSET :offset');
-        $this->bind($statement, $parameters);
+        foreach ($parameters as $name => $value) {
+            $statement->bindValue(':' . $name, $value, PDO::PARAM_STR);
+        }
         $statement->bindValue(':limit', $filters['per_page'], PDO::PARAM_INT);
         $statement->bindValue(':offset', ($filters['page'] - 1) * $filters['per_page'], PDO::PARAM_INT);
         $statement->execute();
@@ -77,9 +79,9 @@ final class SupplierRepository
     public function candidates(array $request, bool $lock = false): array
     {
         $sql = 'SELECT id, supplier_code, name, contact_person, phone, email, address, status, created_at, updated_at
-            FROM voltix.suppliers WHERE canonical_text(name) = canonical_text(:company_name)
-            OR (email <> :empty_email AND canonical_text(email) = canonical_text(:email))
-            OR (phone <> :empty_phone AND canonical_phone(phone) = canonical_phone(:phone))
+            FROM voltix.suppliers WHERE voltix.canonical_text(name) = voltix.canonical_text(:company_name)
+            OR (email <> :empty_email AND voltix.canonical_text(email) = voltix.canonical_text(:email))
+            OR (phone <> :empty_phone AND voltix.canonical_phone(phone) = voltix.canonical_phone(:phone))
             ORDER BY id';
         if ($lock) {
             $sql .= ' FOR UPDATE';

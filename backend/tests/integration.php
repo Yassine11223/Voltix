@@ -11,6 +11,7 @@ use Voltix\Config\SessionConfig;
 use Voltix\Database\Errors;
 use Voltix\Database\Transaction;
 use Voltix\Http\ApiException;
+use Voltix\Suppliers\SupplierRepository;
 use Voltix\Users\EmployeeService;
 use Voltix\Users\InitialAdmin;
 use Voltix\Users\PostgresUsers;
@@ -292,7 +293,64 @@ try {
     $supplierId = $supplierResponse['json']['data']['supplier']['id'];
     expect($browser->request('PATCH', '/api/suppliers/' . $supplierId, ['contact_person' => 'QA Contact Updated'], $adminToken)['status'] === 200,
         'supplier update');
-    expect($browser->request('GET', '/api/suppliers?status=active')['json']['data']['total'] === 1, 'supplier list and filter');
+    $supplierList = $browser->request('GET', '/api/suppliers?status=active');
+    expect($supplierList['status'] === 200 && ($supplierList['json']['success'] ?? null) === true
+        && isset($supplierList['json']['data']), 'supplier list returns HTTP 200 with the success envelope');
+    $supplierData = $supplierList['json']['data'];
+    expect($supplierData['total'] === 1 && $supplierData['page'] === 1 && $supplierData['per_page'] === 25
+        && array_column($supplierData['items'], 'id') === [$supplierId]
+        && $supplierData['items'][0]['contact_person'] === 'QA Contact Updated', 'supplier list and filter');
+    $annexSupplier = $browser->request('POST', '/api/suppliers', ['name' => 'QA Distribution Annex'], $adminToken);
+    $inactiveSupplier = $browser->request('POST', '/api/suppliers', ['name' => 'QA Distribution %_!', 'status' => 'inactive'], $adminToken);
+    expect($annexSupplier['status'] === 201 && $inactiveSupplier['status'] === 201, 'supplier listing fixtures created');
+    $annexSupplierId = $annexSupplier['json']['data']['supplier']['id'];
+    $inactiveSupplierId = $inactiveSupplier['json']['data']['supplier']['id'];
+    foreach ([
+        ['', [$supplierId, $inactiveSupplierId, $annexSupplierId], 3, 1, 25],
+        ['?status=active', [$supplierId, $annexSupplierId], 2, 1, 25],
+        ['?status=inactive', [$inactiveSupplierId], 1, 1, 25],
+        ['?q=annex&status=active', [$annexSupplierId], 1, 1, 25],
+        ['?q=annex&status=inactive', [], 0, 1, 25],
+        ['?q=' . rawurlencode('QA Contact Updated'), [$supplierId], 1, 1, 25],
+        ['?q=' . rawurlencode('%_!'), [$inactiveSupplierId], 1, 1, 25],
+        ['?q=' . rawurlencode("x' OR 1=1 --"), [], 0, 1, 25],
+        ['?status=active&per_page=1&page=1', [$supplierId], 2, 1, 1],
+        ['?status=active&per_page=1&page=2', [$annexSupplierId], 2, 2, 1],
+        ['?status=active&per_page=1&page=3', [], 2, 3, 1],
+    ] as [$query, $expectedIds, $total, $page, $perPage]) {
+        $listed = $browser->request('GET', '/api/suppliers' . $query);
+        expect($listed['status'] === 200 && ($listed['json']['success'] ?? null) === true && isset($listed['json']['data']),
+            'supplier listing success envelope for ' . $query);
+        $data = $listed['json']['data'];
+        expect($data['total'] === $total && $data['page'] === $page && $data['per_page'] === $perPage
+            && array_column($data['items'], 'id') === $expectedIds, 'supplier filtering, ordering and pagination for ' . $query);
+    }
+    foreach (['?status=archived' => 'status', '?status[]=active' => 'status', '?q[]=annex' => 'q',
+        '?page=0' => 'page', '?per_page=101' => 'per_page', '?role_code=admin' => 'request'] as $query => $field) {
+        $invalidSupplierList = $browser->request('GET', '/api/suppliers' . $query);
+        expect($invalidSupplierList['status'] === 422 && $invalidSupplierList['json']['error']['code'] === 'VALIDATION_ERROR'
+            && isset($invalidSupplierList['json']['error']['fields'][$field]), 'supplier filter validation for ' . $query);
+    }
+    $anonymousSuppliers = (new Browser($base))->request('GET', '/api/suppliers?status=active');
+    expect($anonymousSuppliers['status'] === 401 && $anonymousSuppliers['json']['error']['code'] === 'UNAUTHENTICATED',
+        'supplier listing requires authentication');
+    Transaction::run($pdo, static function () use ($pdo, $supplierId): void {
+        $pdo->exec('SET LOCAL search_path = pg_catalog');
+        $repository = new SupplierRepository($pdo);
+        foreach ([
+            ['company_name' => ' qa   distribution ', 'email' => '', 'phone' => ''],
+            ['company_name' => 'Unmatched company', 'email' => ' QA-DISTRIBUTION@VOLTIX.TEST ', 'phone' => ''],
+            ['company_name' => 'Unmatched company', 'email' => '', 'phone' => '0020 (100) 555-2222'],
+        ] as $candidate) {
+            $matches = $repository->candidates($candidate, true);
+            expect(count($matches) === 1 && (string) $matches[0]['id'] === $supplierId,
+                'supplier canonical matching does not depend on session search_path');
+        }
+    });
+    foreach ([$annexSupplierId, $inactiveSupplierId] as $fixtureSupplierId) {
+        expect($browser->request('DELETE', '/api/suppliers/' . $fixtureSupplierId, token: $adminToken)['status'] === 200,
+            'unreferenced supplier listing fixture deleted');
+    }
     $productPayload = ['sku' => 'QA-PRODUCT-1', 'name' => 'QA Product One', 'category_id' => $categoryId,
         'supplier_id' => $supplierId, 'price' => '99.90', 'cost' => '50.00', 'low_stock_threshold' => 5,
         'description' => 'Safe disposable integration fixture', 'initial_stock' => 10];
@@ -363,8 +421,13 @@ try {
     expect($staffSummary['status'] === 200 && !array_key_exists('inventory_value', $staffSummary['json']['data']), 'Staff inventory value is hidden');
     expect($staffModule->request('POST', '/api/inventory/adjustments', ['product_id' => $productId, 'quantity_change' => 1,
         'reason' => 'Staff attempt'], $staffModuleToken)['status'] === 403, 'Staff inventory write denied');
-    expect($staffModule->request('GET', '/api/suppliers')['status'] === 403 && $staffModule->request('PATCH', '/api/settings',
-        ['store_name' => 'Not allowed'], $staffModuleToken)['status'] === 403, 'Staff supplier and settings writes denied');
+    foreach (['/api/suppliers', '/api/suppliers?status=active&q=QA', '/api/suppliers?status=invalid'] as $path) {
+        $staffSuppliers = $staffModule->request('GET', $path, extra: ['X-Role' => 'admin', 'X-User-Id' => $actor['id']]);
+        expect($staffSuppliers['status'] === 403 && $staffSuppliers['json']['error']['code'] === 'FORBIDDEN',
+            'Staff supplier listing denied before validation despite forged identity headers');
+    }
+    expect($staffModule->request('PATCH', '/api/settings', ['store_name' => 'Not allowed'], $staffModuleToken)['status'] === 403,
+        'Staff settings writes denied');
     expect($staffModule->request('GET', '/api/settings')['status'] === 200, 'Staff can read operational settings');
     $settings = $browser->request('PATCH', '/api/settings', ['tax_rate' => '15.25', 'scan_sound' => false], $adminToken);
     expect($settings['status'] === 200 && $settings['json']['data']['settings']['tax_rate'] === '15.25'
@@ -378,7 +441,7 @@ try {
     expect($publicRequest['status'] === 201 && $publicRequest['json']['data']['status'] === 'Pending'
         && !array_key_exists('id', $publicRequest['json']['data']), 'public supplier request has restricted response and no CSRF dependency');
     expect($public->request('GET', '/api/supplier-requests')['status'] === 401, 'public supplier requests cannot be enumerated');
-    $requestList = $browser->request('GET', '/api/supplier-requests?q=QA Public Offer')['json']['data'];
+    $requestList = $browser->request('GET', '/api/supplier-requests?q=' . rawurlencode('QA Public Offer'))['json']['data'];
     expect($requestList['total'] === 1, 'admin supplier request queue');
     $requestId = $requestList['items'][0]['id'];
     $review = $browser->request('POST', '/api/supplier-requests/' . $requestId . '/review', ['decision' => 'Approved'], $adminToken);
@@ -389,7 +452,7 @@ try {
     $rejectionPublic = $public->request('POST', '/api/supplier-requests', ['request_type' => 'supplier', 'company_name' => 'QA Rejected Supplier',
         'contact_person' => 'Reject Contact', 'email' => 'qa-rejected@voltix.test', 'phone' => '+20 100 555 4444', 'address' => 'Cairo']);
     expect($rejectionPublic['status'] === 201, 'second public supplier request for rejection flow');
-    $rejectionId = $browser->request('GET', '/api/supplier-requests?q=QA Rejected Supplier')['json']['data']['items'][0]['id'];
+    $rejectionId = $browser->request('GET', '/api/supplier-requests?q=' . rawurlencode('QA Rejected Supplier'))['json']['data']['items'][0]['id'];
     $rejection = $browser->request('POST', '/api/supplier-requests/' . $rejectionId . '/review', ['decision' => 'Rejected'], $adminToken);
     expect($rejection['status'] === 200 && $rejection['json']['data']['request']['status'] === 'Rejected'
         && $rejection['json']['data']['supplier'] === null, 'supplier request rejection has no supplier side effect');
