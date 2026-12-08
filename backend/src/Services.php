@@ -14,6 +14,12 @@ use Voltix\Config\Environment;
 use Voltix\Config\SessionConfig;
 use Voltix\Database\Connection;
 use Voltix\Http\ApiException;
+use Voltix\Inventory\InventoryService;
+use Voltix\Products\ProductRepository;
+use Voltix\Products\ProductService;
+use Voltix\Settings\SettingsService;
+use Voltix\Suppliers\SupplierRepository;
+use Voltix\Suppliers\SupplierService;
 use Voltix\Users\EmployeeService;
 use Voltix\Users\PostgresUsers;
 
@@ -101,5 +107,25 @@ final class Services
     public function employees(): EmployeeService
     {
         return new EmployeeService($this->users());
+    }
+
+    public function products(): ProductService
+    {
+        return new ProductService($this->connection(), new ProductRepository($this->connection()));
+    }
+
+    public function inventory(): InventoryService
+    {
+        return new InventoryService($this->connection(), $this->products());
+    }
+
+    public function suppliers(): SupplierService
+    {
+        return new SupplierService($this->connection(), new SupplierRepository($this->connection()));
+    }
+
+    public function settings(): SettingsService
+    {
+        return new SettingsService($this->connection());
     }
 }

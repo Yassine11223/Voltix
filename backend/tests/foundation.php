@@ -14,6 +14,7 @@ use Voltix\Users\EmployeeInput;
 use Voltix\Database\Errors;
 use Voltix\Http\ApiException;
 use Voltix\Http\Context;
+use Voltix\Http\CsvResponse;
 use Voltix\Http\JsonResponse;
 use Voltix\Http\Request;
 use Voltix\Http\Router;
@@ -137,6 +138,32 @@ try {
     apiError(static fn () => EmployeeInput::fields(['status' => 'inactive'], false), 422, 'VALIDATION_ERROR');
     apiError(static fn () => EmployeeInput::filters(['page' => '0']), 422, 'VALIDATION_ERROR');
     expect(EmployeeInput::filters([]) === ['page' => 1, 'per_page' => 25], 'pagination bounded defaults');
+
+    $csv = CsvResponse::fromRows(['text', 'quantity', 'price', 'optional'], [
+        [" \u{00A0}\u{FEFF}=SUM(1,2)", -7, '-14.00', null],
+        ["quote, \"text\"\nnext line", 0, '1.00', ''],
+        ["\t+SUM(1,2)", 1, '2.00', '-1+2'],
+        ['@SUM(1,2)', 2, '3.00', ' -SUM(1,2)'],
+    ], "../exports\r\nUnsafe.csv");
+    ob_start();
+    $csv->send();
+    $csvBody = ob_get_clean();
+    $csvStream = fopen('php://memory', 'r+');
+    fwrite($csvStream, $csvBody);
+    rewind($csvStream);
+    fgetcsv($csvStream, escape: '');
+    expect(fgetcsv($csvStream, escape: '') === ["' \u{00A0}\u{FEFF}=SUM(1,2)", '-7', '-14.00', ''],
+        'shared CSV neutralizes whitespace-prefixed formulas and preserves signed numeric values');
+    expect(fgetcsv($csvStream, escape: '') === ["quote, \"text\"\nnext line", '0', '1.00', ''],
+        'shared CSV preserves quotes, commas, newlines and empty cells');
+    expect(fgetcsv($csvStream, escape: '') === ["'\t+SUM(1,2)", '1', '2.00', "'-1+2"]
+        && fgetcsv($csvStream, escape: '') === ["'@SUM(1,2)", '2', '3.00', "' -SUM(1,2)"],
+        'shared CSV protects all formula prefixes across inventory and commerce exports');
+    fclose($csvStream);
+    expect($csv->headers['Content-Disposition'] === 'attachment; filename="exports-Unsafe.csv"', 'shared CSV sanitizes download filenames');
+    ob_start();
+    $csv->send(true);
+    expect(ob_get_clean() === '', 'shared CSV emits no body for HEAD');
 
     $sessionEnvironment = [];
     foreach (['APP_ENV', 'SESSION_COOKIE_SECURE', 'SESSION_IDLE_SECONDS', 'SESSION_ABSOLUTE_SECONDS'] as $key) {
