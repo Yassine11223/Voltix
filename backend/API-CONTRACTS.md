@@ -2,7 +2,7 @@
 
 Shared foundation and implementation agreement for **Hossam** and **Yahia**. The existing PostgreSQL `voltix` schema, foreign keys, permission catalog and posting triggers are authoritative. No schema migration is part of this work.
 
-**Implemented:** health, authentication and employees. **Planned:** every business endpoint below. Planned endpoints currently return **404**, and have no placeholder handlers or business logic. The existing frontend remains a separate browser-storage prototype until its owner integrates these contracts.
+**Implemented:** health, authentication, employees, products/categories, inventory/receiving, suppliers/requests, store settings, POS checkout, sales, returns, dashboard and reports. Both implementations share the same authentication, PostgreSQL ledger and API contracts. The existing frontend remains a browser-storage prototype and needs an API adapter.
 
 ## Common HTTP contract
 
@@ -15,7 +15,7 @@ Shared foundation and implementation agreement for **Hossam** and **Yahia**. The
 - IDs and foreign keys are **positive decimal strings** through PostgreSQL bigint maximum `9223372036854775807`. Display codes are separate fields. Never convert IDs to JavaScript Number.
 - Money/percentages are exact decimal **strings**, e.g. `"149.90"`, `"14.00"`; quantities/counts are integers, flags are JSON booleans, absent optional relationships/times are null. Never calculate money with binary floats.
 - Employee timestamps are RFC 3339 strings with offsets; other modules must do the same. Date filters use `YYYY-MM-DD`, interpreted as inclusive store days in `Africa/Cairo`; translate the ending day to an exclusive next-day timestamp. Optional timestamp fields are server-generated unless explicitly listed below.
-- All responses use JSON content type, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`. Planned CSV exports are the sole success content-type exception; errors still use JSON. Do not expose hashes, credentials, SQL, exceptions, DSNs or internal paths.
+- All responses use `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. Successful CSV exports use `text/csv`. Other successes and all errors use JSON. Do not expose hashes, credentials, SQL, exceptions, DSNs or internal paths.
 - Keep browser/API requests on one origin in deployment. No cross-origin credential policy is enabled. A frontend adapter must map existing camelCase names and display codes to these snake_case fields and numeric IDs.
 
 Example error:
@@ -91,7 +91,7 @@ Add the required `password` property in the private request. A Staff request can
 
 Admin bootstrap is **CLI only**, using `backend/bin/init-admin.ps1` or stdin to `init-admin.php`. It has no HTTP URL. See the README for exact commands. Repeated setup preserves an existing active Admin unless `--reset-password` is explicit; resetting to the same password is a no-op. It refuses Staff promotion, suspended targets, and creation of another Admin when one already exists. Existing seeded hashes have no published usable password; explicitly initialize the chosen seeded Admin.
 
-## Hossam: products and categories — planned
+## Hossam: products and categories — implemented
 
 | Method and URL | Permission | Request | Success data |
 | --- | --- | --- | --- |
@@ -110,7 +110,7 @@ Product creation requires `sku` (max 100), `name` (max 160), `category_id`, `pri
 
 Product response: `id,product_code,sku,name,category_id,category_name,supplier_id,price,low_stock_threshold,description,status,stock,stock_status,created_at,updated_at`; Admin additionally receives `cost` and supplier details when authorized. Staff must not receive cost, cost-based inventory value or supplier contact data, including exports. `stock` is a signed integer from `voltix.product_inventory`; `stock_status` is `out|low|in-stock`. SKU/category uniqueness uses existing canonicalization. Archive products with history rather than deleting them.
 
-## Hossam: inventory, purchasing and receiving — planned
+## Hossam: inventory, purchasing and receiving — implemented
 
 | Method and URL | Permission | Request | Success data |
 | --- | --- | --- | --- |
@@ -131,7 +131,7 @@ Initial quantity is 0–1,000,000 and must be the product's first movement. Adju
 
 Receipt response: `id,receipt_code,state,supplier_id,received_by_id,received_at,delivery_reference,items:[{id,product_id,quantity}]`. A receipt has 1–1000 distinct product lines, each quantity 1–1,000,000; reference max 200. Receiver is the authenticated employee. Assemble header + items, set state `posted`, then commit in one READ COMMITTED transaction. The existing trigger produces movements; never insert duplicate receiving movements. Client cannot set actor, state, code or timestamps. No draft API or posted-receipt mutation is exposed. Repeated physical-delivery references are permitted by the schema; HTTP retries can create another receipt, so automatic retries are unsafe without a future idempotency design.
 
-## Hossam: suppliers and public requests — planned
+## Hossam: suppliers and public requests — implemented
 
 | Method and URL | Permission | Request | Success data |
 | --- | --- | --- | --- |
@@ -153,7 +153,7 @@ Admin request responses include all proposal fields plus `id,request_code,status
 
 Review locks the Pending request. Approval links an explicitly chosen existing supplier or creates one from the proposal when unambiguous, and updates the review in the same transaction. Ambiguous matches return 409 for Admin resolution. Rejection disallows supplier_id. Reviewer and review time come from the server/trigger. Review is final; approval changes neither stock nor products, and failed supplier creation leaves the request Pending.
 
-## Hossam: store settings — planned
+## Hossam: store settings — implemented
 
 | Method and URL | Permission | Request | Success data |
 | --- | --- | --- | --- |
@@ -164,14 +164,14 @@ Settings fields follow the existing singleton: `store_name` (required nonblank, 
 
 Prototype browser backup/import/reset buttons have **no shared-database endpoint** in this contract. Their browser data formats omit canonical records, and the schema deliberately protects history from deletion/truncation. Operational backup/restore belongs to a separately reviewed database-admin procedure, not a settings JSON reset endpoint.
 
-## Yahia: POS and sales — planned
+## Yahia: POS and sales — implemented
 
 POS uses product reads, operational settings, and **POST /api/sales**. There is one sale/checkout mechanism and no second authentication or sale store.
 
 | Method and URL | Permission/scope | Request | Success data |
 | --- | --- | --- | --- |
 | POST /api/sales | pos:sell | Checkout fields below | 201 `{sale}` after commit |
-| GET /api/sales | sales:read:all **or** sales:read:own with scope | `q,date_from,date_to,payment_method,status,cashier_id,page,per_page` | Paginated Sale summaries |
+| GET /api/sales | sales:read:all **or** sales:read:own with scope | `q,date_from,date_to,payment_method,status,cashier_id,returnable_only,page,per_page` | Paginated Sale summaries |
 | GET /api/sales/export | sales:export | Same filters, no pagination | CSV of visible sales |
 | GET /api/sales/{id} | Same read scope | None | `{sale}` with lines and linked return summaries |
 | GET /api/sales/{id}/receipt | Same read scope | None | `{sale,store}` for receipt rendering; no server HTML/printing |
@@ -184,7 +184,9 @@ Sale response follows `voltix.sale_summary`: `id,sale_code,state,sold_at,cashier
 
 **Staff scope must be applied in SQL to lists, details, receipt reads and summary calculations:** `cashier_id = authenticated user ID AND sold_at >= CURRENT_TIMESTAMP - INTERVAL '7 days' AND sold_at <= CURRENT_TIMESTAMP`. Staff cannot widen this using date/cashier filters; contradictory cashier_id is rejected with 403. Inaccessible sale IDs return 404. Admin uses `sales:read:all`. Do not pass both read permissions as an AND requirement to the router. Resolve the all/own alternative and enforce ownership in the module service. Posted sales are immutable; corrections use returns. Retrying checkout automatically is unsafe until a persisted idempotency mechanism is separately designed.
 
-## Yahia: returns and refunds — planned
+Checkout locks the settings row and requested products in ascending product ID order, then reads current ledger balances in a fresh READ COMMITTED statement. Insufficient stock returns HTTP 409 with `INSUFFICIENT_STOCK`, including when `prevent_negative_stock` is disabled. Checkout requires `auto_deduct_stock` to be enabled so every successful sale consumes the units it validated. A disabled setting returns HTTP 409 with `CONSTRAINT_VIOLATION`. Inventory adjustment, receiving and checkout use the same product locks and ledger.
+
+## Yahia: returns and refunds — implemented
 
 | Method and URL | Permission/scope | Request | Success data |
 | --- | --- | --- | --- |
@@ -195,13 +197,19 @@ Sale response follows `voltix.sale_summary`: `id,sale_code,state,sold_at,cashier
 
 Return fields: `sale_id`, `refund_method` (`cash|card`), `items:[{sale_item_id,quantity,reason,restock}]`; optional `note` (1000), `override_return_window` (boolean, default false). One to 1000 distinct original-sale lines; quantity 1–1,000,000 and <=remaining returnable units. Reason is exactly `Defective|Wrong item|Customer changed mind|Damaged in store|Other`; restock is an explicit boolean. Preserve the existing editable restock choice; confirm resale suitability in the UI/service. The trigger disables restocking for archived products.
 
+Use `GET /api/sales?returnable_only=true` for sales the employee can refund within the normal return window. This filter requires return-processing permission and excludes fully returned sales. Read the selected sale's detail to find lines with positive `returnable_quantity`. An Admin handling an older sale can look it up in ordinary sale history and request an authorized override.
+
 Caller cannot set processor, sale_id per line, product/price snapshots, refund totals, state, timestamps or generated code. Resolve line sale_id from the validated header. Staff can return **only their own sales within seven days**. Admin normally has a fourteen-day return window; overriding it additionally requires `returns:override`. Staff cannot set override true. Return reads with own permission restrict `processed_by_id` to the caller; unlike sale visibility, own processed return history has no additional seven-day read cutoff. Requests cannot use another processor's ID to widen this scope.
 
 Refund is part of the return, with no independent payment/refund mutation endpoint. Assemble draft return + lines and post inside one transaction. Existing triggers lock the original sale, prevent duplicate-unit returns, calculate prorated refunds and reconcile final rounding cents to the original paid balance, then create selected restock movements. Return only after commit.
 
 Return response follows `voltix.return_summary`: `id,return_code,state,sale_id,sale_code,processed_by_id,processed_by_name,returned_at,refund_method,total_refund,override_return_window,note,currency_symbol,items_count,units_returned`. Detail adds `items:[{id,sale_item_id,product_name,sku,quantity,reason,restock,refund_amount}]`. The related sale summary reflects the new refund/return state. Posted returns and calculated refunds are immutable.
 
-## Yahia: dashboard and reports — planned
+For safe partial-return retries, read the `X-Sale-Version` header from the sale detail or sale receipt. Send that value on `POST /api/returns` and reuse it for retries of that operation. Posting compares the version under the original sale's row lock. A stale version returns HTTP 409 with `TRANSACTION_CONFLICT` and creates no document. The version counts units returned, including zero-value refunds. An unversioned request also receives 409 if the same processor already posted the same sale lines, quantities, reasons, refund method, note and override choice. The comparison ignores line order and restock flags because the trigger can change restocking for archived products. For a deliberate second matching return, refresh the sale and submit its current version. Sale quantity and paid-balance caps apply to every request.
+
+Receipt data combines immutable transaction prices, currency, tax and employee names with the current store contact details, receipt text and print preference. Staff can see remaining quantities on their own eligible sales and the linked summaries of returns they personally processed.
+
+## Yahia: dashboard and reports — implemented
 
 | Method and URL | Permission/scope | Query | Success data |
 | --- | --- | --- | --- |
@@ -217,6 +225,8 @@ Staff dashboard sales and recent transactions use the same own-ID/seven-day rest
 
 Financial reporting uses **period cash flow**: sales grouped by sold_at and refunds grouped by returned_at, with net_sales = gross_sales - refunds. Product/cashier refund rows attribute returns to the original product/cashier but filter by return date. Average sale = gross_sales / sales_count, or "0.00" for no sales. A sale detail's net_total instead subtracts lifetime refunds on that sale; do not confuse it with period net sales. Avoid multiplying header totals by joining all lines without grouping. CSV exports must escape quotes, newlines and spreadsheet formula prefixes, use only authorized fields, and enforce reasonable export limits.
 
+The dashboard also returns `total_products`, `total_units` and up to eight `low_stock_products` from the active catalog. Category totals and inventory value use the posted stock ledger and current costs. The five most recent eligible sales use the selected sales dates. The Admin inventory report includes archived product balances. Product reports allocate each sale's paid amount across its lines in proportion to their recorded line totals, reconciling rounding cents to the header. Product and cashier rows group by stable ID and display current catalog or employee names. CSV exports accept the report's filters and return HTTP 422 with `EXPORT_LIMIT` above 10,000 matching rows.
+
 ## Integration rules for both owners
 
 1. Register actual endpoints in `backend/routes.php`; leave unrelated planned modules unregistered. `Router::add()` defaults to authenticated, CSRF-protected writes. `permissions` requires **every** listed permission; `roles: ['admin']` can additionally restrict administrative routes. Literal routes such as `/sales/export` take precedence over `{id}` routes.
@@ -227,4 +237,4 @@ Financial reporting uses **period cash flow**: sales grouped by sold_at and refu
 6. Return `JsonResponse::success(...)`; throw fixed-message `ApiException`s for expected failures. `Application` translates PDO SQLSTATE errors safely, while the public controller sanitizes unexpected exceptions. Do not log bodies, passwords, hashes, SQL parameters or native database exceptions.
 7. Add business tests to the disposable-cluster workflow. Production bootstrap has no test DSN, test endpoint or insecure-database fallback. Never load schema/seed/verify against the hosted review database as an ordinary backend test.
 
-The frontend's public demo passwords, browser IDs, separate employee array and camelCase storage records are not backend credentials or database identifiers. Frontend integration, the business modules, deployment and any expanded purchasing/backup model remain separate workstreams.
+Frontend integration must use the authenticated employee, PostgreSQL IDs and these API response shapes. Browser demo identities and records cannot authenticate against the backend.

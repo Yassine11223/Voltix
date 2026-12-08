@@ -22,7 +22,7 @@ use Voltix\Http\Router;
 use Voltix\Services;
 
 try {
-    $connection = TestDatabase::connect();
+    $connection = TestDatabase::connectAsRuntime();
     $services = new Services($connection, new NativeSession(new SessionConfig(false)));
     $router = new Router($services->currentUser(...), static fn (Request $request) => $services->session()->verifyCsrf($request->header('X-CSRF-Token')));
     (require dirname(__DIR__) . '/routes.php')($router, $services);

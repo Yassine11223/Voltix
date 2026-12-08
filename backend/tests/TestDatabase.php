@@ -5,6 +5,14 @@ declare(strict_types=1);
 // Test-only connection. Not loaded by bootstrap, the public entry point or the Admin CLI.
 final class TestDatabase
 {
+    /** The HTTP server and race workers run with the documented deployed application's grants. */
+    public static function connectAsRuntime(): PDO
+    {
+        $connection = self::connect();
+        $connection->exec('SET ROLE voltix_test_runtime');
+        return $connection;
+    }
+
     public static function connect(): PDO
     {
         $port = getenv('VOLTIX_TEST_PORT');
