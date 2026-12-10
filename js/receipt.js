@@ -10,15 +10,16 @@
 
   /** Return escaped, thermal-style markup for a sale or refund snapshot. */
   function renderReceipt(record, type = 'sale') {
-    const settings = store.getSettings();
+    const settings = record.store || store.getSettings();
+    const money = (value) => esc(store.formatMoney(value, record.currencySymbol));
     const refund = type === 'refund';
     const row = (label, value, strong = false) => `<div class="pos-receipt-row${strong ? ' pos-receipt-total' : ''}"><span>${esc(label)}</span><span>${value}</span></div>`;
-    const lines = record.items.map((item) => `<li><strong>${esc(itemName(item))}</strong>${row(item.quantity + ' \u00d7 ' + store.formatMoney(item.unitPrice), money(refund ? item.refundAmount : item.lineTotal))}${refund ? `<small>Reason: ${esc(item.reason)}</small>` : ''}</li>`).join('');
+    const lines = record.items.map((item) => `<li><strong>${esc(itemName(item))}</strong>${row(refund ? item.quantity + ' returned' : item.quantity + ' \u00d7 ' + store.formatMoney(item.unitPrice, record.currencySymbol), money(refund ? item.refundAmount : item.lineTotal))}${refund ? `<small>Reason: ${esc(item.reason)}</small>` : ''}</li>`).join('');
     return `<article class="pos-receipt" aria-label="${refund ? 'Refund receipt' : 'Sale receipt'}">
       <header class="pos-receipt-header"><div class="pos-wordmark">VOLTIX</div><strong>${esc(settings.storeName)}</strong>
       ${[settings.storeAddress, settings.storePhone, settings.storeTaxId && 'Tax ID: ' + settings.storeTaxId].filter(Boolean).map((value) => `<div>${esc(value)}</div>`).join('')}
       <p>${esc(settings.receiptHeader)}</p><h2>${refund ? 'REFUND RECEIPT' : 'SALE RECEIPT'}</h2></header>
-      ${row('Receipt', esc(record.id))}${refund ? row('Original sale', esc(record.saleId)) : ''}
+      ${row('Receipt', esc(record.code || record.id))}${refund ? row('Original sale', esc(record.saleCode || record.saleId)) : ''}
       ${row('Date', esc(store.formatDate(record.date)))}${row(refund ? 'Processed by' : 'Cashier', esc(refund ? record.processedByName : record.cashierName))}
       ${record.customerName ? row('Customer', esc(record.customerName)) : ''}
       <ul class="pos-receipt-items">${lines}</ul>

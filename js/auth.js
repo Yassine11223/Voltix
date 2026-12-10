@@ -1,16 +1,7 @@
 (() => {
   "use strict";
 
-  // Frontend demo authentication is NOT secure for production.
-  // Demo credentials are public, and browser storage can be edited by the user.
-  // Real authentication and authorization must eventually be verified by a backend.
-  const DEMO_USERS = [
-    { id: "user-admin", name: "Admin", email: "admin@voltix.test", password: "Admin123!", role: "admin" },
-    { id: "user-staff", name: "Staff", email: "staff@voltix.test", password: "Staff123!", role: "staff" }
-  ];
-
-  // The dashboard can read this session later; no shared module APIs are defined here.
-  const SESSION_KEY = "voltix.session";
+  const api = window.VoltixAPI;
   const REMEMBERED_EMAIL_KEY = "voltix.rememberedEmail";
   const DASHBOARD_PATH = "pages/dashboard.html";
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -24,11 +15,6 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const signInLabel = document.getElementById("sign-in-label");
   const feedback = document.getElementById("form-feedback");
   let isSubmitting = false;
-
-  // Use an explicit allowlist so passwords never enter the saved session.
-  function createSession(user) {
-    return { id: user.id, name: user.name, email: user.email, role: user.role };
-  }
 
   function clearFeedback() {
     feedback.hidden = true;
@@ -101,41 +87,11 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     }
   }
 
-  function hasDemoSession() {
-    try {
-      const savedSession = JSON.parse(sessionStorage.getItem(SESSION_KEY));
-      const user = DEMO_USERS.find((account) =>
-        savedSession &&
-        savedSession.id === account.id &&
-        savedSession.name === account.name &&
-        savedSession.email === account.email &&
-        savedSession.role === account.role
-      );
-
-      if (!user) {
-        sessionStorage.removeItem(SESSION_KEY);
-        return false;
-      }
-
-      // Normalize restored sessions to the same four allowed fields.
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify(createSession(user)));
-      return true;
-    } catch {
-      // Invalid JSON or blocked session storage should leave the login usable.
-      try {
-        sessionStorage.removeItem(SESSION_KEY);
-      } catch {
-        // Storage access may itself be blocked by browser privacy settings.
-      }
-      return false;
-    }
-  }
-
   function openDashboard() {
     window.location.assign(DASHBOARD_PATH);
   }
 
-  function handleSignIn(event) {
+  async function handleSignIn(event) {
     event.preventDefault();
     if (isSubmitting) return;
 
@@ -146,24 +102,16 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
     if (!validateFields(email, password)) return;
 
-    const user = DEMO_USERS.find((account) =>
-      account.email === email && account.password === password
-    );
-
-    if (!user) {
-      showFeedback("We couldn’t sign you in. Check your email and password, then try again.");
-      passwordInput.value = "";
-      passwordInput.focus();
-      return;
-    }
-
     setSubmitting(true);
-
     try {
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify(createSession(user)));
-    } catch {
+      await api.csrf();
+      await api.post('/api/auth/login', { email, password }, { auth: false });
+    } catch (error) {
       setSubmitting(false);
-      showFeedback("Your browser couldn’t start a session. Allow browser storage for this page and try again.");
+      showFeedback(error.message);
+      if (error.fields?.email) setFieldError(emailInput, error.fields.email);
+      if (error.fields?.password) setFieldError(passwordInput, error.fields.password);
+      passwordInput.value = '';
       return;
     }
 
@@ -197,9 +145,10 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   restoreRememberedEmail();
   signInButton.disabled = false;
 
-  if (hasDemoSession()) {
-    setSubmitting(true);
-    showFeedback("You’re already signed in. Opening your workspace…", "success");
-    openDashboard();
-  }
+  setSubmitting(true);
+  api.request('/api/auth/me', { auth: false }).then(openDashboard).catch((error) => {
+    if (error.status !== 401) showFeedback(error.message);
+    setSubmitting(false);
+    document.body.dataset.ready = 'true';
+  });
 })();

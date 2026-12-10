@@ -1,5 +1,6 @@
 param(
     [string]$PhpPath = (Join-Path $env:USERPROFILE 'php\php.exe'),
+    [switch]$Frontend,
     [string]$PostgresBin = 'C:\Program Files\PostgreSQL\18\bin'
 )
 
@@ -18,7 +19,7 @@ function Invoke-ClusterControl([string[]]$ControlArguments, [string]$LogPrefix) 
     if ($controlProcess.ExitCode -ne 0) { throw 'Temporary cluster control failed.' }
 }
 $previousEnvironment = @{}
-foreach ($key in @('VOLTIX_TEST_PORT', 'VOLTIX_TEST_CLUSTER', 'PGSSLMODE', 'PGPASSWORD')) {
+foreach ($key in @('VOLTIX_TEST_PORT', 'VOLTIX_TEST_CLUSTER', 'VOLTIX_FRONTEND_TESTS', 'PGSSLMODE', 'PGPASSWORD')) {
     $previousEnvironment[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 try {
@@ -33,6 +34,7 @@ try {
     $listener.Stop()
     $env:VOLTIX_TEST_PORT = [string]$testPort
     $env:VOLTIX_TEST_CLUSTER = $clusterPath
+    $env:VOLTIX_FRONTEND_TESTS = if ($Frontend) { '1' } else { '0' }
     $env:PGSSLMODE = 'disable' # This fresh loopback cluster only; production Connection is unchanged.
     $env:PGPASSWORD = ''
     & (Join-Path $PostgresBin 'initdb.exe') -D $dataPath -U postgres --auth=trust --encoding=UTF8 --locale=C --no-instructions *> (Join-Path $clusterPath 'initdb.log')

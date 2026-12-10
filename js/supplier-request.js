@@ -28,7 +28,7 @@
   form.addEventListener('input', (event) => {
     if (event.target.matches('input, textarea, select')) validateField(event.target);
   });
-  form.addEventListener('submit', (event) => {
+  form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (submitting) return;
     syncFields();
@@ -36,11 +36,11 @@
     if (!form.reportValidity()) return;
     submitting = true;
     button.disabled = true;
-    const result = store.submit(Object.fromEntries(new FormData(form)));
+    const result = await store.submit(Object.fromEntries(new FormData(form)));
     feedback.hidden = false;
     feedback.dataset.state = result.ok ? 'success' : 'error';
     feedback.textContent = result.ok
-      ? `Request submitted successfully. Reference: ${result.data.id}. Status: Pending. Our team will review your request.`
+      ? `Request submitted successfully. Reference: ${result.data.request_code}. Status: Pending. Our team will review your request.`
       : result.error;
     if (result.ok) { form.reset(); syncFields(); }
     feedback.focus();
@@ -49,4 +49,5 @@
   });
   syncFields();
   button.disabled = false;
+  document.body.dataset.ready = 'true';
 }());

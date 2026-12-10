@@ -148,7 +148,7 @@ final class ModuleSupport
                 $result[$field] = $row[$field];
             }
         }
-        foreach (['id', 'category_id', 'supplier_id', 'actor_id', 'sale_item_id', 'receipt_item_id', 'return_item_id', 'received_by_id', 'reviewed_by_id'] as $field) {
+        foreach (['id', 'product_id', 'category_id', 'supplier_id', 'actor_id', 'sale_item_id', 'receipt_item_id', 'return_item_id', 'received_by_id', 'reviewed_by_id'] as $field) {
             if (array_key_exists($field, $result) && $result[$field] !== null) {
                 $result[$field] = (string) $result[$field];
             }

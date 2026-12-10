@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="../css/style.css">
   <link rel="stylesheet" href="../css/components.css">
   <link rel="stylesheet" href="../css/settings.css">
+  <script src="../js/api.js" defer></script>
+  <script src="../js/data.js" defer></script>
   <script src="../js/app.js" defer></script>
   <script src="../js/settings.js" defer></script>
 </head>
@@ -50,7 +52,7 @@
       <div class="sidebar-bottom">
         <div class="sidebar-context"><span class="workspace-dot" aria-hidden="true"></span><div><strong>Physical store</strong><span>POS &amp; inventory management</span></div></div>
         <button id="logout-button" class="logout-button" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-logout"/></svg>Log out</button>
-        <span class="sidebar-demo">VOLTIX / PHASE 1 DEMO</span>
+        <span class="sidebar-demo">VOLTIX / STORE WORKSPACE</span>
       </div>
     </aside>
     <button id="sidebar-backdrop" class="sidebar-backdrop" type="button" aria-label="Close navigation" tabindex="-1" hidden></button>
@@ -80,7 +82,7 @@
             <div>
               <p class="eyebrow">CONFIGURATION &amp; PREFERENCES</p>
               <h1>System Settings</h1>
-              <p class="welcome-message">Configure store contact profile, tax &amp; currency preferences, inventory alert thresholds, and demo data backups.</p>
+              <p class="welcome-message">Configure store contact profile, tax &amp; currency preferences, inventory alert thresholds, and database information.</p>
             </div>
             <button id="btn-save-settings" class="button button-primary" type="button">
               <svg class="icon" aria-hidden="true"><use href="#icon-save"/></svg>Save Changes
@@ -271,7 +273,7 @@
                     <div class="action-card">
                       <div>
                         <strong>Export Data Backup</strong>
-                        <p>Download a complete JSON snapshot file of all current store data.</p>
+                        <p>Unavailable: no database backup API is implemented.</p>
                       </div>
                       <button id="btn-export-backup" class="button button-outline" type="button">
                         <svg class="icon"><use href="#icon-download"/></svg>Export Backup
@@ -281,7 +283,7 @@
                     <div class="action-card">
                       <div>
                         <strong>Restore from JSON Backup</strong>
-                        <p>Upload a previously exported Voltix JSON backup file.</p>
+                        <p>Unavailable: no database restore API is implemented.</p>
                       </div>
                       <label class="button button-outline file-upload-btn">
                         <svg class="icon"><use href="#icon-upload"/></svg>Restore Data
@@ -291,8 +293,8 @@
 
                     <div class="action-card danger-card">
                       <div>
-                        <strong>Reset Demo Data</strong>
-                        <p>Reset all store demo data (users, products, sales, settings) back to factory initial state.</p>
+                        <strong>Reset Database</strong>
+                        <p>Unavailable: database resets must be managed by an authorized database administrator.</p>
                       </div>
                       <button id="btn-reset-demo" class="button button-danger" type="button">
                         <svg class="icon"><use href="#icon-refresh"/></svg>Reset Everything
@@ -320,7 +322,7 @@
         </button>
       </div>
       <div class="modal-body">
-        <p>This will erase all custom products, user edits, transactions, and settings, re-seeding the database with initial demo records.</p>
+        <p>Database reset is unavailable in this application.</p>
         <p class="warning-text">Are you sure you wish to proceed?</p>
       </div>
       <div class="modal-footer">

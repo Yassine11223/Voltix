@@ -1,6 +1,7 @@
 param(
     [string]$PhpPath = (Join-Path $env:USERPROFILE 'php\php.exe'),
     [switch]$Integration,
+    [switch]$Frontend,
     [string]$PostgresBin = 'C:\Program Files\PostgreSQL\18\bin'
 )
 
@@ -16,6 +17,6 @@ foreach ($suite in @('run.php', 'foundation.php', 'health.php')) {
     & $PhpPath (Join-Path $backendPath ('tests\' + $suite))
     if ($LASTEXITCODE -ne 0) { throw ('Backend checks failed: ' + $suite) }
 }
-if ($Integration) {
-    & (Join-Path $backendPath 'tests\run-integration.ps1') -PhpPath $PhpPath -PostgresBin $PostgresBin
+if ($Integration -or $Frontend) {
+    & (Join-Path $backendPath 'tests\run-integration.ps1') -PhpPath $PhpPath -PostgresBin $PostgresBin -Frontend:$Frontend
 }

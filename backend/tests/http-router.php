@@ -21,6 +21,15 @@ use Voltix\Http\Request;
 use Voltix\Http\Router;
 use Voltix\Services;
 
+$path = explode('?', $_SERVER['REQUEST_URI'] ?? '/', 2)[0];
+if ($path !== '/api' && !str_starts_with($path, '/api/')) {
+    // Reuse the real frontend routing; API requests below still use TestDatabase only.
+    putenv('APP_ENV=development');
+    putenv('SESSION_COOKIE_SECURE=false');
+    require dirname(__DIR__) . '/dev-router.php';
+    return;
+}
+
 try {
     $connection = TestDatabase::connectAsRuntime();
     $services = new Services($connection, new NativeSession(new SessionConfig(false)));

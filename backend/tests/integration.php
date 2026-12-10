@@ -436,6 +436,8 @@ try {
         'items' => [['product_id' => '9223372036854775807', 'quantity' => 1]]], $adminToken)['status'] === 422
         && (int) $pdo->query('SELECT count(*) FROM voltix.stock_receipts')->fetchColumn() === $beforeFailedReceipt, 'receiving transaction rollback');
     $movements = $browser->request('GET', '/api/stock-movements?movement_type=receive')['json']['data'];
+    expect(array_reduce($movements['items'], static fn (bool $valid, array $movement): bool =>
+        $valid && is_string($movement['product_id']), true), 'movement product foreign keys remain JSON strings');
     expect($movements['total'] === $beforeReceiveMovements + 2 && $browser->request('GET', '/api/stock-movements/export')['status'] === 200,
         'movement history preserves commerce receipts and adds both received lines');
     $staffModule = new Browser($base);
@@ -522,6 +524,10 @@ try {
     expect((int) $pdo->query("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'voltix' AND table_type = 'BASE TABLE'")->fetchColumn() === 16,
         'existing sixteen-table schema preserved');
     echo $checks . " local PostgreSQL and HTTP integration checks passed.\n";
+    if (getenv('VOLTIX_FRONTEND_TESTS') === '1') {
+        $stage = 'real browser frontend integration on the disposable database';
+        require __DIR__ . '/frontend.php';
+    }
 } catch (Throwable $error) {
     fwrite(STDERR, 'Integration checks stopped during ' . $stage . '. '
         . ($error instanceof RuntimeException && str_starts_with($error->getMessage(), 'FAIL:') ? $error->getMessage() : 'Exception type: ' . $error::class . '. No native exception details printed.') . "\n");
