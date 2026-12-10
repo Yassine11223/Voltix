@@ -18,6 +18,7 @@ use Voltix\Http\CsvResponse;
 use Voltix\Http\JsonResponse;
 use Voltix\Http\Request;
 use Voltix\Http\Router;
+use Voltix\Modules\ModuleSupport;
 use Voltix\Validation\Validator;
 
 $checks = 0;
@@ -41,6 +42,13 @@ function apiError(Closure $action, int $status, string $code): void
 }
 
 try {
+    expect(ModuleSupport::publicRow(['product_id' => 123, 'quantity_change' => -1], true,
+        ['product_id', 'quantity_change']) === ['product_id' => '123', 'quantity_change' => -1],
+        'movement foreign key is a string while quantities remain integers');
+    expect(ModuleSupport::publicRow(['product_id' => PHP_INT_MAX], true, ['product_id'])['product_id'] === '9223372036854775807',
+        'PostgreSQL bigint maximum remains exact before JSON serialization');
+    expect(ModuleSupport::publicRow(['product_id' => null], true, ['product_id'])['product_id'] === null,
+        'optional foreign key null is preserved');
     $identity = null;
     $csrfChecks = 0;
     $authChecks = 0;

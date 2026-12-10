@@ -1,4 +1,5 @@
-(function (window) {
+window.VoltixAPI.mount(async () => {
+  await window.VoltixPOSStore.ready;
   'use strict';
   const store = window.VoltixPOSStore;
   const { RETURN_WINDOW_DAYS, STAFF_CAN_PROCESS_RETURNS } = store.constants;
@@ -6,7 +7,7 @@
   const DEFAULT_REASON = 'Customer changed mind';
   const DAY_MS = 86400000;
   const MAX_QUANTITY = 1e6;
-  const saleId = (value) => /^S-\d{6}$/i.test(String(value ?? '').trim()) ? String(value).trim().toUpperCase() : null;
+  const saleId = (value) => /^(?:[1-9][0-9]*|S-[0-9]{6,})$/i.test(String(value ?? '').trim()) ? String(value).trim().toUpperCase() : null;
   const defaultRestock = (reason) => !['Defective', 'Damaged in store'].includes(reason);
   const newChoice = () => ({ quantity: '0', reason: DEFAULT_REASON, restock: defaultRestock(DEFAULT_REASON), restockEdited: false });
   /** Reject non-integers; clamp digit-only huge values to the live returnable amount. */
@@ -20,8 +21,8 @@
   const user = store.getSession();
   if (!user) { window.location.replace('../index.html'); return; }
   const esc = store.escapeHtml;
-  const money = (value) => esc(store.formatMoney(value));
-  const permitted = user.role === 'admin' || STAFF_CAN_PROCESS_RETURNS;
+  const money = (value, symbol = selected?.currencySymbol) => esc(store.formatMoney(value, symbol));
+  const permitted = window.VoltixApp.can('returns:process:all') || window.VoltixApp.can('returns:process:own');
   const confirmDialog = $('returns-confirm');
   const receiptDialog = $('returns-receipt');
   let step = 1;
@@ -32,14 +33,15 @@
   let completed = false;
   let receiptId = null;
   let summaryValid = true;
+  let unconfirmed = store.pendingReturn();
   const allowedSales = () => store.visibleSales(store.getSales(), user);
   const allowedReturns = () => store.getReturns().filter((record) => user.role === 'admin' || record.processedById === user.id);
   const hasLines = (sale) => sale && Array.isArray(sale.items) && sale.items.length > 0 && sale.items.every((line) => line && typeof line === 'object');
   const expired = () => selected && Date.now() - Date.parse(selected.date) > RETURN_WINDOW_DAYS * DAY_MS;
   const fullyReturned = () => selected && (selected.status === 'fully_returned' || selected.items.every((line) => line.returnedQty >= line.quantity));
   const available = (line) => Number.isSafeInteger(line.quantity) && Number.isSafeInteger(line.returnedQty) && line.returnedQty >= 0 ? Math.max(0, line.quantity - line.returnedQty) : 0;
-  const eligible = () => permitted && selected && !completed && !fullyReturned() && Number.isFinite(Date.parse(selected.date)) &&
-    Date.parse(selected.date) <= Date.now() && (!expired() || (user.role === 'admin' && $('returns-override').checked));
+  const eligible = () => permitted && !unconfirmed && selected && !completed && !fullyReturned() && Number.isFinite(Date.parse(selected.date)) &&
+    Date.parse(selected.date) <= Date.now() && (!expired() || (window.VoltixApp.can('returns:override') && $('returns-override').checked));
   const requestedItems = () => Array.from(choices, ([productId, value]) => ({ productId, quantity: parseQuantity(value.quantity, MAX_QUANTITY), reason: value.reason, restock: value.restock })).filter((item) => item.quantity > 0);
 
   function toast(message) {
@@ -78,10 +80,10 @@
     $('returns-selected').hidden = !selected;
     if (!selected) return;
     const full = fullyReturned();
-    $('returns-sale-info').innerHTML = `<div class="returns-sale-meta"><strong>${esc(selected.id)}</strong><span>${esc(store.formatDate(selected.date))}</span><span>${esc(selected.cashierName)}</span><strong>${money(selected.total)}</strong><span class="pos-badge${full ? ' pos-badge-out' : selected.status === 'partially_returned' ? ' pos-badge-low' : ''}">${full ? 'Fully returned' : selected.status === 'partially_returned' ? 'Partially returned' : 'Completed'}</span></div>`;
+    $('returns-sale-info').innerHTML = `<div class="returns-sale-meta"><strong>${esc(selected.code || selected.id)}</strong><span>${esc(store.formatDate(selected.date))}</span><span>${esc(selected.cashierName)}</span><strong>${money(selected.total)}</strong><span class="pos-badge${full ? ' pos-badge-out' : selected.status === 'partially_returned' ? ' pos-badge-low' : ''}">${full ? 'Fully returned' : selected.status === 'partially_returned' ? 'Partially returned' : 'Completed'}</span></div>`;
     $('returns-sale-warning').textContent = full ? 'This sale has already been fully returned. No items remain to return.' : expired() ? `The ${RETURN_WINDOW_DAYS}-day return window has expired.${user.role === 'admin' ? ' An administrator may override it for this return.' : ''}` : '';
     $('returns-full-link').hidden = !full;
-    $('returns-override-label').hidden = user.role !== 'admin' || !expired() || full;
+    $('returns-override-label').hidden = !window.VoltixApp.can('returns:override') || !expired() || full;
   }
   function renderRecent() {
     const sales = allowedSales().sort((a, b) => Date.parse(b.date) - Date.parse(a.date)).slice(0, 10);
@@ -89,7 +91,7 @@
     sales.forEach((sale) => {
       const button = document.createElement('button');
       button.type = 'button'; button.className = 'pos-button returns-pick'; button.dataset.sale = sale.id;
-      button.innerHTML = `<strong>${esc(sale.id)} \u00b7 ${money(sale.total)}</strong><small>${esc(store.formatDate(sale.date))} \u00b7 ${esc(sale.cashierName)}</small><small>${esc(String(sale.status || '').replaceAll('_', ' '))}</small>`;
+      button.innerHTML = `<strong>${esc(sale.code || sale.id)} \u00b7 ${money(sale.total, sale.currencySymbol)}</strong><small>${esc(store.formatDate(sale.date))} \u00b7 ${esc(sale.cashierName)}</small><small>${esc(String(sale.status || '').replaceAll('_', ' '))}</small>`;
       fragment.append(button);
     });
     $('returns-recent').replaceChildren(fragment);
@@ -116,9 +118,14 @@
     $('returns-items').replaceChildren(fragment);
     $('returns-items-error').textContent = '';
   }
-  function loadSale(value) {
+  async function loadSale(value) {
     const id = saleId(value);
-    const sale = id && allowedSales().find((record) => record.id === id && hasLines(record));
+    let sale;
+    try {
+      let found = id && allowedSales().find((record) => record.id === id || record.code === id);
+      if (id && !found && id.startsWith('S-')) { const rows = await window.VoltixAPI.all('/api/sales', { q: id }); found = rows.find((record) => record.sale_code === id); }
+      if (found || (id && !id.startsWith('S-'))) sale = await store.loadSale(found?.id || id);
+    } catch (error) { $('returns-flow-error').textContent = error.message; }
     $('returns-search').setAttribute('aria-invalid', String(!sale));
     $('returns-search-error').textContent = !id ? 'Enter a valid sale ID, such as S-000001.' : !sale ? 'Sale not found.' : '';
     if (!sale) { selected = null; choices.clear(); renderSelected(); updateButtons(); return; }
@@ -130,7 +137,7 @@
     }
     completed = false; selected = sale;
     revision = store.returnRevision(sale, store.getProducts(), store.getReturns());
-    $('returns-search').value = id;
+    $('returns-search').value = sale.code;
     $('returns-flow-error').textContent = '';
     renderSelected(); renderItems(); updateButtons();
   }
@@ -177,7 +184,7 @@
     records.forEach((record) => {
       const row = document.createElement('tr');
       const items = Array.isArray(record.items) ? record.items : [];
-      row.innerHTML = `<th scope="row" data-label="Return ID">${esc(record.id)}</th><td data-label="Date">${esc(store.formatDate(record.date))}</td><td data-label="Original sale">${esc(record.saleId)}</td><td data-label="Items">${esc(items.reduce((sum, item) => sum + (Number.isSafeInteger(item?.quantity) ? item.quantity : 0), 0))}</td><td data-label="Refund"><strong>${money(record.totalRefund)}</strong></td><td data-label="Processed by">${esc(record.processedByName)}</td><td data-label="Receipt"><button class="pos-button" type="button" data-return="${esc(record.id)}" aria-label="View receipt ${esc(record.id)}">View receipt</button></td>`;
+      row.innerHTML = `<th scope="row" data-label="Return ID">${esc(record.code || record.id)}</th><td data-label="Date">${esc(store.formatDate(record.date))}</td><td data-label="Original sale">${esc(record.saleCode || record.saleId)}</td><td data-label="Items">${esc(record.units_returned ?? items.reduce((sum, item) => sum + item.quantity, 0))}</td><td data-label="Refund"><strong>${money(record.totalRefund, record.currencySymbol)}</strong></td><td data-label="Processed by">${esc(record.processedByName)}</td><td data-label="Receipt"><button class="pos-button" type="button" data-return="${esc(record.id)}" aria-label="View receipt ${esc(record.id)}">View receipt</button></td>`;
       fragment.append(row);
     });
     const focused = document.activeElement?.dataset?.return;
@@ -187,8 +194,9 @@
     $('returns-history-region').hidden = !records.length;
     $('returns-history-count').textContent = records.length + ' return' + (records.length === 1 ? '' : 's');
   }
-  function openReceipt(id) {
-    const record = allowedReturns().find((item) => item.id === id);
+  async function openReceipt(id) {
+    let record;
+    try { record = await store.loadReturn(id, true); } catch (error) { toast(error.message); return; }
     if (!record) { toast('Return receipt is no longer available.'); return; }
     receiptId = id;
     // Stored refund lines contain the original sale names and prices, even after deletion.
@@ -204,24 +212,27 @@
     renderSelected(); showStep(1, false); $('returns-search').focus();
   }
   /** Final checks run before entering the store's independently validated transaction. */
-  function submit() {
+  async function submit() {
     if (submitting || completed || !confirmDialog.open) return;
     if (!revalidate() || !validItems()) return;
     submitting = true; updateButtons(); $('returns-submit').textContent = 'Processing...';
     const payload = { saleId: selected.id, items: requestedItems(), refundMethod: $('returns-method').value,
       note: $('returns-note').value, overrideReturnWindow: user.role === 'admin' && $('returns-override').checked, expectedRevision: revision };
     try {
-      const result = store.processReturn(payload);
+      const result = await store.processReturn(payload);
       if (!result.ok) {
         confirmDialog.close();
+        if (result.ambiguous) { completed = true; unconfirmed = true; showUnconfirmed(); }
+        try { await store.refresh(); } catch (error) { window.VoltixAPI.showError(error); }
         revalidate();
+        renderHistory();
         $('returns-flow-error').textContent = result.error;
         return;
       }
       completed = true; confirmDialog.close();
       selected = allowedSales().find((sale) => sale.id === payload.saleId) || selected;
       renderSelected(); renderHistory(); renderRecent();
-      toast('Return ' + result.data.id + ' processed. ' + (result.warnings || []).join(' '));
+      toast('Return ' + result.data.code + ' processed. ' + (result.warnings || []).join(' '));
       openReceipt(result.data.id);
     } catch (error) {
       if (confirmDialog.open) confirmDialog.close();
@@ -253,7 +264,7 @@
   });
   $('returns-search-form').addEventListener('submit', (event) => { event.preventDefault(); loadSale($('returns-search').value); });
   $('returns-search').addEventListener('input', () => {
-    if (selected && saleId($('returns-search').value) !== selected.id) { selected = null; choices.clear(); renderSelected(); }
+    if (selected && ![selected.id, selected.code].includes(saleId($('returns-search').value))) { selected = null; choices.clear(); renderSelected(); }
     $('returns-search-error').textContent = ''; $('returns-search').removeAttribute('aria-invalid'); updateButtons();
   });
   $('returns-recent').addEventListener('click', (event) => { const button = event.target.closest('[data-sale]'); if (button) loadSale(button.dataset.sale); });
@@ -302,8 +313,16 @@
   ['storage', 'voltix:data-changed', 'voltix:return-completed', 'focus'].forEach((event) => window.addEventListener(event, refresh));
   window.setInterval(refresh, 60000);
   $('returns-staff-note').hidden = user.role !== 'staff';
+  function showUnconfirmed() {
+    window.VoltixAPI.showError(new window.VoltixAPI.ApiError('A refund outcome is uncertain. Review return history before starting another return.', 0, 'UNCERTAIN', {}, true));
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'pos-button'; button.textContent = 'I reviewed return history; unlock returns';
+    button.addEventListener('click', () => { if (window.confirm('Have you checked whether the original refund was saved?')) { unconfirmed = false; store.pendingReturn(false); window.VoltixAPI.clearError(); reset(); } });
+    document.getElementById('api-feedback').append(' ', button);
+  }
+  if (unconfirmed) showUnconfirmed();
+  window.addEventListener('beforeunload', (event) => { if (submitting) { event.preventDefault(); event.returnValue = ''; } });
   $('returns-permission').hidden = permitted; $('returns-flow').hidden = !permitted;
   renderRecent(); renderHistory(); showStep(1, false);
   const deepLink = new URLSearchParams(window.location.search);
   if (deepLink.has('sale') && permitted) loadSale(deepLink.get('sale'));
-})(window);
+});

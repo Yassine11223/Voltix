@@ -1,7 +1,7 @@
-﻿(() => {
+window.VoltixAPI.mount(async () => {
+  const api = window.VoltixAPI, data = window.VoltixData;
   "use strict";
 
-  const STORAGE_KEY = "voltix.users";
   const session = window.VoltixApp?.session;
   if (!session) return;
 
@@ -15,99 +15,10 @@
     return;
   }
 
-  // Default seed dataset
-  const DEFAULT_USERS = [
-    {
-      id: "user-admin",
-      employeeId: "EMP-001",
-      name: "Store Administrator",
-      email: "admin@voltix.test",
-      password: "Admin123!",
-      role: "admin",
-      status: "active",
-      phone: "+1 (555) 019-2001",
-      lastActive: "Active now",
-      createdAt: "2026-09-01"
-    },
-    {
-      id: "user-staff",
-      employeeId: "EMP-002",
-      name: "Front Cashier Staff",
-      email: "staff@voltix.test",
-      password: "Staff123!",
-      role: "staff",
-      status: "active",
-      phone: "+1 (555) 019-2002",
-      lastActive: "Today, 10:15 AM",
-      createdAt: "2026-09-05"
-    },
-    {
-      id: "user-emp-003",
-      employeeId: "EMP-003",
-      name: "Sarah Jenkins",
-      email: "sarah.j@voltix.test",
-      password: "Sarah123!",
-      role: "staff",
-      status: "active",
-      phone: "+1 (555) 019-2003",
-      lastActive: "Yesterday",
-      createdAt: "2026-09-12"
-    },
-    {
-      id: "user-emp-004",
-      employeeId: "EMP-004",
-      name: "Omar Khaled",
-      email: "omar.k@voltix.test",
-      password: "Omar123!",
-      role: "admin",
-      status: "active",
-      phone: "+1 (555) 019-2004",
-      lastActive: "Oct 21, 2026",
-      createdAt: "2026-09-15"
-    },
-    {
-      id: "user-emp-005",
-      employeeId: "EMP-005",
-      name: "Marcus Vance",
-      email: "marcus.v@voltix.test",
-      password: "Marcus123!",
-      role: "staff",
-      status: "suspended",
-      phone: "+1 (555) 019-2005",
-      lastActive: "Oct 14, 2026",
-      createdAt: "2026-09-20"
-    }
-  ];
-
-  function loadUsers() {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (!stored) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_USERS));
-        return [...DEFAULT_USERS];
-      }
-      const parsed = JSON.parse(stored);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
-      }
-      return [...DEFAULT_USERS];
-    } catch {
-      return [...DEFAULT_USERS];
-    }
-  }
-
-  function saveUsers(users) {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(users));
-      return true;
-    } catch (err) {
-      console.error("Failed to save users to localStorage:", err);
-      showToast("Unable to save data to local storage.", "error");
-      return false;
-    }
-  }
-
-  let users = loadUsers();
+  const project = (user) => ({ ...user, employeeId: user.employee_code, role: user.role_code, lastActive: data.dateTime(user.last_active_at), createdAt: user.created_at });
+  const loadUsers = async () => (await api.all('/api/users')).map(project);
+  let users = await loadUsers();
+  let saving = false;
   let userToDeleteId = null;
 
   // DOM Elements
@@ -226,7 +137,7 @@
       tr.innerHTML = `
         <td>
           <div class="user-cell">
-            <span class="user-avatar-sm" aria-hidden="true">${initials}</span>
+            <span class="user-avatar-sm" aria-hidden="true">${escapeHtml(initials)}</span>
             <div>
               <strong>${escapeHtml(user.name)} ${isSelf ? '<span class="badge badge-neutral" style="font-size: 9px; padding: 2px 6px;">You</span>' : ''}</strong>
               <span class="user-id-code">${escapeHtml(user.employeeId || "—")}</span>
@@ -254,7 +165,7 @@
             <button class="action-btn" type="button" title="${user.status === 'active' ? 'Suspend account' : 'Activate account'}" data-action="toggle-status" data-id="${user.id}">
               <svg><use href="#icon-shield"/></svg>
             </button>
-            <button class="action-btn delete-btn" type="button" title="Delete employee" data-action="delete" data-id="${user.id}">
+            <button class="action-btn delete-btn" type="button" title="Suspend employee" data-action="delete" data-id="${user.id}">
               <svg><use href="#icon-trash"/></svg>
             </button>
           </div>
@@ -287,7 +198,7 @@
     formPhone.value = "";
     formPassword.required = true;
     passwordReqMark.hidden = false;
-    passwordHint.textContent = "Create an initial password (minimum 6 characters).";
+    passwordHint.textContent = "Create an initial password (minimum 12 characters).";
     modalError.hidden = true;
     userModal.hidden = false;
     formName.focus();
@@ -317,95 +228,22 @@
     modalError.hidden = true;
   }
 
-  function handleFormSubmit(e) {
-    e.preventDefault();
-    modalError.hidden = true;
-
+  async function handleFormSubmit(event) {
+    event.preventDefault(); if (saving) return; saving = true; modalError.hidden = true;
     const id = editUserId.value;
-    const isEditing = Boolean(id);
-    const name = formName.value.trim();
-    const email = formEmail.value.trim().toLowerCase();
-    const role = formRole.value;
-    const status = formStatus.value;
-    const password = formPassword.value;
-    const phone = formPhone.value.trim();
-    const employeeId = formEmployeeId.value.trim();
-
-    if (!name) {
-      showModalError("Employee name is required.");
-      return;
-    }
-
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!email || !emailRegex.test(email)) {
-      showModalError("Enter a valid email address (e.g. employee@voltix.test).");
-      return;
-    }
-
-    // Duplicate email check
-    const duplicate = users.find(u => u.email.toLowerCase() === email && u.id !== id);
-    if (duplicate) {
-      showModalError(`Email "${email}" is already used by ${duplicate.name}.`);
-      return;
-    }
-
-    // Password validation
-    if (!isEditing && (!password || password.length < 6)) {
-      showModalError("Password must be at least 6 characters long.");
-      return;
-    }
-    if (isEditing && password && password.length < 6) {
-      showModalError("New password must be at least 6 characters long.");
-      return;
-    }
-
-    // Role protection: Cannot downgrade yourself from admin if you are the current admin
-    if (isEditing && id === session.id && role !== "admin") {
-      showModalError("You cannot remove your own admin privileges.");
-      return;
-    }
-
-    // Status protection: Cannot suspend yourself
-    if (isEditing && id === session.id && status !== "active") {
-      showModalError("You cannot suspend your own active account.");
-      return;
-    }
-
-    if (isEditing) {
-      const idx = users.findIndex(u => u.id === id);
-      if (idx !== -1) {
-        users[idx].name = name;
-        users[idx].email = email;
-        users[idx].role = role;
-        users[idx].status = status;
-        users[idx].phone = phone;
-        if (password) {
-          users[idx].password = password;
-        }
-        saveUsers(users);
-        showToast(`Employee "${name}" updated successfully.`);
+    try {
+      const body = { employee_code: formEmployeeId.value.trim(), name: formName.value.trim(), email: formEmail.value.trim(), role_code: formRole.value, status: formStatus.value, phone: formPhone.value.trim() };
+      const password = formPassword.value;
+      if (!id || password) {
+        if ([...password].length < 12 || new TextEncoder().encode(password).length > 72) throw new Error('Use at least 12 characters and at most 72 UTF-8 bytes.');
+        body.password = password;
       }
-    } else {
-      const newUser = {
-        id: `user-${Date.now()}`,
-        employeeId: employeeId || generateNextEmployeeId(),
-        name,
-        email,
-        password,
-        role,
-        status,
-        phone,
-        lastActive: "Never",
-        createdAt: new Date().toISOString().split("T")[0]
-      };
-      users.push(newUser);
-      saveUsers(users);
-      showToast(`Employee "${name}" created successfully.`);
-    }
-
-    closeUserModal();
-    updateMetrics();
-    renderTable();
+      const result = id ? await api.patch('/api/users/' + id, body) : await api.post('/api/users', body);
+      const saved = project(result.user);
+      users = id ? users.map((user) => user.id === id ? saved : user) : [...users, saved];
+      formPassword.value = ''; closeUserModal(); updateMetrics(); renderTable(); api.changed(); showToast('Employee saved.');
+      if (id === session.id) window.location.replace('../index.html');
+    } catch (error) { showModalError(error.message); } finally { saving = false; }
   }
 
   function showModalError(msg) {
@@ -413,29 +251,10 @@
     modalError.hidden = false;
   }
 
-  function handleToggleStatus(userId) {
-    const user = users.find(u => u.id === userId);
-    if (!user) return;
-
-    if (user.email.toLowerCase() === session.email.toLowerCase()) {
-      showToast("You cannot suspend your own account.", "error");
-      return;
-    }
-
-    // Check if suspending the last active admin
-    if (user.role === "admin" && user.status === "active") {
-      const activeAdmins = users.filter(u => u.role === "admin" && u.status === "active");
-      if (activeAdmins.length <= 1) {
-        showToast("Cannot suspend the only remaining active admin.", "error");
-        return;
-      }
-    }
-
-    user.status = user.status === "active" ? "suspended" : "active";
-    saveUsers(users);
-    showToast(`Account status for ${user.name} changed to ${user.status}.`);
-    updateMetrics();
-    renderTable();
+  async function handleToggleStatus(id) {
+    if (saving) return; const user = users.find((u) => u.id === id); if (!user) return; saving = true;
+    try { const result = await api.patch('/api/users/' + id, {status: user.status === 'active' ? 'suspended' : 'active'}); users = users.map((u) => u.id === id ? project(result.user) : u); updateMetrics(); renderTable(); api.changed(); showToast('Account access updated.'); }
+    catch (error) { showToast(error.message, 'error'); } finally { saving = false; }
   }
 
   function openDeleteDialog(userId) {
@@ -465,15 +284,10 @@
     userToDeleteId = null;
   }
 
-  function confirmDelete() {
-    if (!userToDeleteId) return;
-    const user = users.find(u => u.id === userToDeleteId);
-    users = users.filter(u => u.id !== userToDeleteId);
-    saveUsers(users);
-    closeDeleteDialog();
-    showToast(`Employee "${user?.name || ''}" removed.`, "success");
-    updateMetrics();
-    renderTable();
+  async function confirmDelete() {
+    if (!userToDeleteId || saving) return; saving = true; const id = userToDeleteId;
+    try { const result = await api.delete('/api/users/' + id); users = users.map((u) => u.id === id ? project(result.user) : u); closeDeleteDialog(); updateMetrics(); renderTable(); api.changed(); showToast('Employee suspended; transaction history retained.'); }
+    catch (error) { showToast(error.message, 'error'); } finally { saving = false; }
   }
 
   // Event Listeners
@@ -538,10 +352,13 @@
   // Expose helper API for other modules if needed
   window.VoltixUsers = {
     getAll: () => loadUsers(),
-    getById: (id) => loadUsers().find(u => u.id === id)
+    getById: async (id) => (await loadUsers()).find(u => u.id === id)
   };
 
+  formEmployeeId.readOnly = false; formEmployeeId.required = true; formEmployeeId.maxLength = 30; formEmployeeId.classList.remove('input-readonly');
+  formPassword.minLength = 12; formPassword.placeholder = 'At least 12 characters';
+  window.addEventListener('voltix:refresh', () => loadUsers().then((rows) => { users = rows; updateMetrics(); renderTable(); }).catch(api.showError));
   // Initial render
   updateMetrics();
   renderTable();
-})();
+});

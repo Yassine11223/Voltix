@@ -1,7 +1,9 @@
-(function (window) {
+window.VoltixAPI.mount(async () => {
+  await window.VoltixPOSStore.ready;
   'use strict';
   const SEARCH_DELAY_MS = 150;
-  const CARD_DELAY_MS = 1200;
+  const exact = window.VoltixData;
+  let uncertain = false;
   const store = window.VoltixPOSStore;
   const receipt = window.VoltixReceipt;
   const user = store.getSession();
@@ -16,7 +18,6 @@
   let query = '';
   let searchTimer;
   let processing = false;
-  let seeding = false;
   let totals = null;
   let drawerReturnFocus = null;
   let cartStorageWarned = false;
@@ -40,7 +41,7 @@
   const sellable = (product) => product && Number.isFinite(Number(product.price)) && Number(product.price) >= 0 && Number(product.price) <= 1e12 && stockOf(product) > 0;
   const itemCount = () => cart.reduce((count, line) => count + line.quantity, 0);
   const paymentMethod = () => document.querySelector('input[name="payment"]:checked').value;
-  const discountInput = () => ({ type: $('pos-discount-type').value, value: $('pos-discount-type').value === 'none' ? 0 : Number($('pos-discount-value').value) });
+  const discountInput = () => ({ type: $('pos-discount-type').value, value: $('pos-discount-type').value === 'none' ? '0.00' : $('pos-discount-value').value });
 
   function renderCategories() {
     const categories = Array.from(new Set(products.map((p) => String(p.category || 'Uncategorized')))).sort();
@@ -80,12 +81,11 @@
     $('pos-results').textContent = filtered.length + ' product' + (filtered.length === 1 ? '' : 's');
     $('pos-empty').hidden = filtered.length > 0;
     $('pos-reset').hidden = !products.length;
-    $('pos-seed').hidden = products.length > 0 || !store.canSeedDemoData();
-    $('pos-seed').disabled = seeding;
+    $('pos-seed').hidden = true;
+    $('pos-seed').disabled = true;
     $('pos-products-link').hidden = products.length > 0;
     $('pos-empty-title').textContent = products.length ? 'No matching products' : 'No active products yet';
-    $('pos-empty-message').textContent = products.length ? 'Try another search or reset your filters.' :
-      (store.canSeedDemoData() ? 'Load demo inventory to try your first sale, or add products on the Products page.' : 'Open Products to add or activate products, then return here to make a sale.');
+    $('pos-empty-message').textContent = products.length ? 'Try another search or reset your filters.' : 'Open Products to add or activate products, then return here to make a sale.';
   }
 
   /** Refresh from the shared product source; drop unavailable lines and clamp stock. */
@@ -118,7 +118,7 @@
     $('pos-cart-lines').innerHTML = cart.length ? cart.map((line, index) => {
       const product = productById(line.productId);
       const name = esc(product.name);
-      return `<div class="pos-cart-line" data-line="${esc(line.productId)}"><div class="pos-line-heading"><div><strong>${name}</strong><small>${money(product.price)} each</small></div><button class="pos-text-button" type="button" data-remove="${index}" aria-label="Remove ${name}">Remove</button></div><div class="pos-line-controls"><div class="pos-stepper"><button type="button" data-step="-1" data-index="${index}" aria-label="Decrease ${name}" ${line.quantity <= 1 ? 'disabled' : ''}>\u2212</button><input id="pos-quantity-${index}" type="number" min="1" max="${stockOf(product)}" step="1" value="${line.quantity}" data-quantity="${index}" aria-label="Quantity for ${name}"><button type="button" data-step="1" data-index="${index}" aria-label="Increase ${name}">+</button></div><strong>${money(store.round2(product.price) * line.quantity)}</strong></div></div>`;
+      return `<div class="pos-cart-line" data-line="${esc(line.productId)}"><div class="pos-line-heading"><div><strong>${name}</strong><small>${money(product.price)} each</small></div><button class="pos-text-button" type="button" data-remove="${index}" aria-label="Remove ${name}">Remove</button></div><div class="pos-line-controls"><div class="pos-stepper"><button type="button" data-step="-1" data-index="${index}" aria-label="Decrease ${name}" ${line.quantity <= 1 ? 'disabled' : ''}>\u2212</button><input id="pos-quantity-${index}" type="number" min="1" max="${stockOf(product)}" step="1" value="${line.quantity}" data-quantity="${index}" aria-label="Quantity for ${name}"><button type="button" data-step="1" data-index="${index}" aria-label="Increase ${name}">+</button></div><strong>${money(exact.decimal(exact.cents(product.price) * BigInt(line.quantity)))}</strong></div></div>`;
     }).join('') : '<p class="pos-cart-empty">Your cart is ready.<br>Select a product to start a sale.</p>';
     $('pos-cart-announcement').textContent = count + ' item' + (count === 1 ? '' : 's') + ' in cart.';
     updateSummary();
@@ -127,7 +127,7 @@
   // Keep payment inputs in place while recalculating, so typing never loses focus.
   function updateSummary() {
     const settings = store.getSettings();
-    const items = cart.map((line) => ({ unitPrice: store.round2(productById(line.productId).price), quantity: line.quantity }));
+    const items = cart.map((line) => ({ unitPrice: productById(line.productId).price, quantity: line.quantity }));
     const type = $('pos-discount-type').value;
     $('pos-discount-value').disabled = type === 'none';
     let discountError = '';
@@ -135,8 +135,8 @@
     try {
       totals = store.calcTotals(items, discountInput(), settings.taxRate);
       if (type !== 'none' && $('pos-discount-value').value.trim() === '') throw new Error('Enter a discount value.');
-      if (user.role === 'staff' && ((type === 'percent' && totals.discount.value > store.constants.MAX_STAFF_DISCOUNT_PERCENT) ||
-          (type === 'fixed' && totals.discount.value > totals.subtotal * store.constants.MAX_STAFF_DISCOUNT_PERCENT / 100))) {
+      if (user.role === 'staff' && ((type === 'percent' && exact.cents(totals.discount.value) > 1000n) ||
+          (type === 'fixed' && exact.cents(totals.discount.value) * 10n > exact.cents(totals.subtotal)))) {
         throw new Error('Staff discounts are limited to 10% (including fixed amounts).');
       }
     } catch (error) {
@@ -156,12 +156,13 @@
     const cash = paymentMethod() === 'cash';
     $('pos-cash-fields').hidden = !cash;
     $('pos-card-note').hidden = cash;
-    const tendered = Number($('pos-tendered').value);
-    const paymentValid = !cash || ($('pos-tendered').value.trim() !== '' && Number.isFinite(tendered) && tendered >= 0 && tendered <= 1e12 && store.round2(tendered) >= totals.total);
+    const tendered = $('pos-tendered').value;
+    let tender = -1n; try { tender = exact.cents(tendered); } catch {};
+    const paymentValid = !cash || ($('pos-tendered').value.trim() !== '' && tender >= exact.cents(totals.total) && tender <= 100000000000000n);
     $('pos-tendered').setAttribute('aria-invalid', String(cash && !paymentValid && cart.length > 0));
     $('pos-payment-error').textContent = cash && !paymentValid && cart.length ? 'Enter an amount that covers the total.' : '';
-    $('pos-change').textContent = store.formatMoney(Number.isFinite(tendered) ? Math.max(0, tendered - totals.total) : 0);
-    $('pos-complete').disabled = processing || !cart.length || !valid || !paymentValid;
+    $('pos-change').textContent = store.formatMoney(exact.decimal(tender > exact.cents(totals.total) ? tender - exact.cents(totals.total) : 0n));
+    $('pos-complete').disabled = processing || uncertain || !settings.autoDeductStock || !cart.length || !valid || !paymentValid;
     $('pos-complete').textContent = processing ? 'Processing\u2026' : 'Complete sale';
     $('pos-drawer-summary').textContent = itemCount() + ' items \u00b7 ' + store.formatMoney(totals.total);
   }
@@ -188,8 +189,25 @@
     }
   }
   function addProduct(id) {
+    const previousCount = itemCount();
     const line = cart.find((item) => item.productId === id);
     changeQuantity(id, (line?.quantity || 0) + 1);
+    if (itemCount() > previousCount && store.getSettings().scanSound) playScanSound();
+  }
+  let audio;
+  function playScanSound() {
+    try {
+      const Context = window.AudioContext || window.webkitAudioContext;
+      if (!Context) return;
+      audio ||= new Context();
+      audio.resume().catch(() => {});
+      const oscillator = audio.createOscillator(), gain = audio.createGain();
+      oscillator.frequency.value = 880; gain.gain.setValueAtTime(0.06, audio.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.08);
+      oscillator.connect(gain); gain.connect(audio.destination);
+      oscillator.start(); oscillator.stop(audio.currentTime + 0.08);
+      oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
+    } catch { /* Optional audio must not interrupt checkout. */ }
   }
 
   function setDrawer(open) {
@@ -225,7 +243,7 @@
     $('pos-cart').setAttribute('aria-busy', String(value));
   }
 
-  /** Payment simulation happens before the synchronous, fresh-data transaction. */
+  /** Post once; the server calculates totals and commits the stock ledger. */
   async function completeSale(event) {
     event?.preventDefault();
     if (processing) return;
@@ -234,15 +252,18 @@
     refresh();
     if (before !== JSON.stringify(cart) || $('pos-complete').disabled) return;
     const payload = { items: cart.map((line) => ({ ...line })), discount: discountInput(),
-      payment: { method: paymentMethod(), amountTendered: Number($('pos-tendered').value) },
+      payment: { method: paymentMethod(), amountTendered: $('pos-tendered').value },
       customerName: $('pos-customer').value, note: $('pos-note').value, expectedTotal: totals.total };
     setProcessing(true);
-    if (payload.payment.method === 'card') await new Promise((resolve) => window.setTimeout(resolve, CARD_DELAY_MS));
-    const result = store.checkoutSale(payload);
+    store.pendingCheckout(true);
+    const result = await store.checkoutSale(payload);
     setProcessing(false);
     if (!result.ok) {
+      if (result.ambiguous) { store.pendingCheckout(true); showUncertain(); }
+      else store.pendingCheckout(false);
+      try { await store.refresh(); } catch (error) { window.VoltixAPI.showError(error); }
       refresh();
-      toast((result.problems || [result.error]).join(' '));
+      toast(result.error);
       return;
     }
     cart = [];
@@ -250,37 +271,23 @@
     $('pos-checkout-form').reset();
     setDrawer(false);
     refresh(false);
-    toast('Sale ' + result.data.id + ' completed.');
-    receipt.showReceipt(result.data, 'sale', () => $('pos-search').focus());
+    toast('Sale ' + result.data.code + ' completed.');
+    store.pendingCheckout(false);
+    try { const saved = await store.loadSale(result.data.id, true); receipt.showReceipt(saved, 'sale', () => $('pos-search').focus()); }
+    catch (error) { window.VoltixAPI.showError(new Error('Sale saved as ' + result.data.code + '. Open Sales to print its receipt.')); }
   }
 
-  // Inventory seeds on evaluation, so load it only after the admin requests demo data.
-  async function seedDemoProducts() {
-    if (seeding || !store.canSeedDemoData()) { toast('Demo data can only be loaded into empty inventory. Open Products instead.'); return; }
-    seeding = true;
-    $('pos-seed').disabled = true;
-    try {
-      if (!window.VoltixInventory) {
-        await new Promise((resolve, reject) => {
-          const script = document.createElement('script');
-          script.src = '../js/inventory-store.js';
-          script.onload = resolve;
-          script.onerror = () => { script.remove(); reject(new Error('Could not load demo inventory. Open Products to add products instead.')); };
-          document.head.append(script);
-        });
-      }
-      if (store.canSeedDemoData()) {
-        const seed = window.VoltixInventory?.seedDemoData || window.VoltixInventory?.seedDataIfEmpty;
-        if (typeof seed !== 'function') throw new Error('No demo loader is available. Open Products to add products.');
-        seed();
-      }
-      if (!store.getProducts().length) throw new Error('Demo products could not be saved. Check browser storage or open Products.');
-      toast('Products are ready. Select one to start a sale.');
-    } catch (error) { toast(error.message); }
-    finally { seeding = false; refresh(); }
+  function showUncertain() {
+    uncertain = true;
+    window.VoltixAPI.showError(new window.VoltixAPI.ApiError('Checkout outcome is uncertain. Review Sales before creating another transaction.', 0, 'UNCERTAIN', {}, true));
+    const banner = document.getElementById('api-feedback');
+    const link = document.createElement('a'); link.href = 'sales.html'; link.textContent = 'Open Sales';
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'pos-button'; button.textContent = 'I reviewed Sales; unlock checkout';
+    button.addEventListener('click', () => { if (window.confirm('Have you checked whether the original sale was saved?')) { uncertain = false; store.pendingCheckout(false); banner.hidden = true; updateSummary(); } });
+    banner.append(' ', link, ' ', button);
   }
 
-  $('pos-subtitle').textContent = user.name + ' \u00b7 ' + new Date().toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  $('pos-subtitle').textContent = user.name + ' \u00b7 ' + new Date().toLocaleDateString(undefined, { timeZone: 'Africa/Cairo', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
   $('pos-search').addEventListener('input', () => {
     window.clearTimeout(searchTimer);
     searchTimer = window.setTimeout(() => { query = $('pos-search').value.trim().toLowerCase(); renderProducts(); }, SEARCH_DELAY_MS);
@@ -289,7 +296,7 @@
     if (event.key !== 'Enter') return;
     event.preventDefault();
     const value = $('pos-search').value.trim().toLowerCase();
-    const matches = store.getProducts().filter((p) => [p.sku, p.id, p.barcode].some((field) => field != null && String(field).toLowerCase() === value));
+    const matches = store.getProducts().filter((p) => [p.sku, p.code, p.id].some((field) => field != null && String(field).toLowerCase() === value));
     if (!value || matches.length !== 1) { toast(matches.length > 1 ? 'Multiple products match. Select a product below.' : 'No exact SKU or ID match.'); return; }
     addProduct(matches[0].id);
     window.clearTimeout(searchTimer);
@@ -349,11 +356,11 @@
   $('pos-quick-cash').addEventListener('click', (event) => {
     const button = event.target.closest('[data-cash]');
     if (!button || processing) return;
-    $('pos-tendered').value = button.dataset.cash === 'exact' ? totals.total : store.round2((Number($('pos-tendered').value) || 0) + Number(button.dataset.cash));
+    $('pos-tendered').value = button.dataset.cash === 'exact' ? totals.total : exact.decimal(exact.cents($('pos-tendered').value || '0') + exact.cents(button.dataset.cash));
     updateSummary();
   });
   $('pos-checkout-form').addEventListener('submit', completeSale);
-  $('pos-seed').addEventListener('click', seedDemoProducts);
+  $('pos-seed').hidden = true;
   $('pos-drawer-toggle').addEventListener('click', () => setDrawer(true));
   $('pos-cart-close').addEventListener('click', () => setDrawer(false));
   mobile.addEventListener('change', () => setDrawer(false));
@@ -373,9 +380,13 @@
     if (event.key === 'Enter' && event.ctrlKey) { event.preventDefault(); if (!processing) completeSale(); }
   });
   window.addEventListener('storage', refresh);
+  window.addEventListener('beforeunload', (event) => { if (processing) { event.preventDefault(); event.returnValue = ''; } });
   window.addEventListener('voltix:data-changed', refresh);
   window.addEventListener('focus', () => refresh());
+  uncertain = store.pendingCheckout();
   refresh();
+  if (uncertain) showUncertain();
+  if (!store.getSettings().autoDeductStock) window.VoltixAPI.showError(new Error('Checkout is unavailable until an administrator enables automatic stock deduction in Settings.'));
   setDrawer(false);
   $('pos-search').focus();
-})(window);
+});

@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="css/components.css">
   <link rel="stylesheet" href="css/products-inventory.css">
   <link rel="stylesheet" href="css/suppliers.css">
+  <script src="js/api.js" defer></script>
+  <script src="js/data.js" defer></script>
   <script src="js/supplier-request-store.js" defer></script>
   <script src="js/supplier-request.js" defer></script>
 </head>
@@ -45,9 +47,9 @@
         </div>
       </fieldset>
       <div class="field"><label for="additional-notes">Additional notes <span class="subtle">(optional)</span></label><textarea id="additional-notes" name="notes" maxlength="2000" placeholder="Tell us about your company or product offer."></textarea></div>
-      <div class="supplier-submit-row"><p class="subtle">Phase 1 demo: requests are saved in this browser. Admin review must use the same browser and site address.</p><button id="submit-request" class="btn btn-primary" type="submit" disabled>Submit Request</button></div>
+      <div class="supplier-submit-row"><p class="subtle">Your request is saved securely for review by the store administrator. Supplier approval does not confirm delivery.</p><button id="submit-request" class="btn btn-primary" type="submit" disabled>Submit Request</button></div>
     </form>
-    <footer class="supplier-public-footer">VOLTIX &copy; Store operations <span>PHASE 1 DEMO</span></footer>
+    <footer class="supplier-public-footer">VOLTIX &copy; Store operations <span>SUPPLIER REQUESTS</span></footer>
   </main>
 </body>
 </html>

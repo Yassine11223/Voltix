@@ -1,14 +1,17 @@
-(function () {
+window.VoltixAPI.mount(async () => {
+  await window.VoltixInventory.ready;
+  if (!window.VoltixApp.can('supplier:write')) {
+    document.getElementById('supplier-requests-tab').hidden = true;
+    return;
+  }
+  await window.VoltixSupplierRequests.refresh();
   'use strict';
 
   const store = window.VoltixSupplierRequests;
   const inventory = window.VoltixInventory;
   const $ = (selector) => document.querySelector(selector);
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
-  const dateTime = (value) => {
-    const date = new Date(value);
-    return Number.isFinite(date.getTime()) ? date.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : 'Unknown date';
-  };
+  const dateTime = window.VoltixData.dateTime;
   const badge = (status) => `<span class="badge ${status === 'Approved' ? 'badge-success' : status === 'Rejected' ? 'badge-danger' : 'badge-warning'}">${escapeHtml(status)}</span>`;
   let modal;
 
@@ -62,7 +65,7 @@
     openDialog(`<div class="modal-backdrop"><div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="request-details-title">
       <div class="modal-header"><h2 id="request-details-title">Request Details</h2><button class="close touch-target" type="button" data-request-close aria-label="Close dialog">X</button></div>
       <div class="modal-body"><p>${badge(request.status)}</p><dl class="supplier-request-details">
-        ${field('Reference', request.id)}${field('Request type', store.TYPES[request.type])}${field('Submitted', dateTime(request.submittedAt))}
+        ${field('Reference', request.code)}${field('Request type', store.TYPES[request.type])}${field('Submitted', dateTime(request.submittedAt))}
         ${field('Company', request.companyName)}${field('Contact person', request.contactPerson)}${field('Email', request.email)}${field('Phone', request.phone)}${field('Address', request.address)}
         ${request.type === 'products' ? `${field('Product', request.productName)}${field('Category', request.category)}${field('Quantity', request.quantity)}${field('Unit price (EGP)', Number(request.unitPrice).toLocaleString('en-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))}${field('Expected delivery date', request.expectedDeliveryDate)}` : ''}
         ${field('Additional notes', request.notes)}
@@ -90,17 +93,17 @@
         <p class="supplier-notice">Stock increases only when an authorized user confirms receipt in Inventory.</p><p id="request-review-error" class="supplier-feedback" data-state="error" role="alert" hidden></p></div>
       <div class="modal-footer"><button class="btn btn-secondary" type="button" data-request-close>Cancel</button><button class="btn ${status === 'Approved' ? 'btn-primary' : 'btn-danger'}" type="submit">${status === 'Approved' ? 'Approve Request' : 'Reject Request'}</button></div>
     </form></div>`, returnFocus);
-    $('#request-review-form').addEventListener('submit', (event) => {
+    $('#request-review-form').addEventListener('submit', async (event) => {
       event.preventDefault();
-      const result = store.review(request.id, status, $('#request-supplier-link')?.value || '');
+      const result = await store.review(request.id, status, $('#request-supplier-link')?.value || '');
       if (!result.ok) { $('#request-review-error').textContent = result.error; $('#request-review-error').hidden = false; render(); return; }
       closeDialog();
       render();
-      toast(approving ? `Request approved. Supplier ${result.createdSupplier ? 'created' : 'linked'}; stock unchanged.` : `Request ${status.toLowerCase()}; stock unchanged.`);
+      toast(approving ? 'Request approved and supplier associated; stock unchanged.' : `Request ${status.toLowerCase()}; stock unchanged.`);
     });
   }
 
-  document.addEventListener('DOMContentLoaded', () => {
+  {
     if (!window.VoltixApp || !inventory.can('supplier:read')) return;
     modal = new window.VoltixUI.ModalController($('#request-modal-root'));
     const tabs = [$('#suppliers-tab'), $('#supplier-requests-tab')];
@@ -112,7 +115,7 @@
         tab.tabIndex = active ? 0 : -1;
         document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
       });
-      $('#addBtn').hidden = selected !== tabs[0];
+      $('#addBtn').hidden = selected !== tabs[0] || !inventory.can('supplier:write');
     }
     tabs.forEach((tab, index) => {
       tab.addEventListener('click', () => selectTab(tab));
@@ -124,6 +127,7 @@
       });
     });
     $('#request-search').addEventListener('input', render);
+    window.addEventListener('voltix:refresh', () => store.refresh().then(render).catch(window.VoltixAPI.showError));
     $('#request-status').addEventListener('change', render);
     $('#request-type-filter').addEventListener('change', render);
     document.addEventListener('click', (event) => {
@@ -138,5 +142,5 @@
     });
     window.addEventListener('voltix:data-changed', render);
     render();
-  });
-}());
+  }
+});

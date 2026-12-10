@@ -1,47 +1,43 @@
 (() => {
   "use strict";
 
-  // Frontend demo only: browser sessions and role-based UI are not production
-  // authentication or authorization. Real access checks require a trusted backend.
-  const SESSION_KEY = "voltix.session";
+  const api = window.VoltixAPI;
   const LOGIN_PATH = "../index.html";
   const shell = document.getElementById("app-shell");
   if (!shell) return;
 
-  function readSession() {
-    try {
-      const value = JSON.parse(sessionStorage.getItem(SESSION_KEY));
-      if (!value || !["admin", "staff"].includes(value.role)) return null;
-      if (!["id", "name", "email"].every((key) =>
-        typeof value[key] === "string" && value[key].trim().length > 0
-      )) return null;
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.email)) return null;
-      return { id: value.id, name: value.name, email: value.email, role: value.role };
-    } catch {
-      return null;
-    }
-  }
+  const app = { session: null, ready: null, can: (permission) => app.session?.permissions.includes(permission) === true };
+  window.VoltixApp = app;
+  const access = { dashboard: ['dashboard:read'], pos: ['pos:sell'], products: ['product:read'], inventory: ['inventory:read'],
+    sales: ['sales:read:all', 'sales:read:own'], returns: ['returns:read:all', 'returns:read:own'],
+    suppliers: ['supplier:read'], reports: ['reports:read'], users: ['users:write'], settings: ['settings:write'] };
+  const allowed = (page) => (access[page] || []).some(app.can);
 
   function returnToLogin() {
     shell.hidden = true;
     try {
-      sessionStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem('voltix_cart');
+      if (app.session) sessionStorage.removeItem('voltix.cart.' + app.session.id);
     } catch {
       // Navigation still works when browser storage has become unavailable.
     }
+    app.session = null;
     window.location.replace(LOGIN_PATH);
   }
 
-  const session = readSession();
-  if (!session) {
-    returnToLogin();
-    return;
-  }
+  window.addEventListener('voltix:session-expired', returnToLogin);
+  async function start() {
+  let identity;
+  try { identity = await api.request('/api/auth/me', { auth: false }); }
+  catch (error) { if (error.status === 401) returnToLogin(); throw error; }
+  const session = Object.freeze({ ...identity.user, role: identity.user.role_code, permissions: Object.freeze(identity.permissions) });
+  app.session = session;
+  const pageName = window.location.pathname.split('/').pop().replace('.html', '');
 
   // Keep restricted pages hidden even when opened directly by URL.
-  if (shell.dataset.requiredRole && session.role !== shell.dataset.requiredRole) {
+  if (!allowed(pageName) || (shell.dataset.requiredRole && session.role !== shell.dataset.requiredRole)) {
     window.location.replace("dashboard.html");
-    return;
+    throw new api.ApiError('You do not have access to this page.', 403, 'FORBIDDEN');
   }
 
   const navigation = [
@@ -50,12 +46,11 @@
     ["reports", "Reports"], ["users", "Users"], ["returns", "Returns"],
     ["settings", "Settings"]
   ];
-  const staffPages = new Set(["dashboard", "pos", "products", "inventory", "sales"]);
   const navList = document.getElementById("primary-navigation");
   const currentPage = window.location.pathname.split("/").pop();
 
   navigation.forEach(([page, label]) => {
-    if (session.role === "staff" && !staffPages.has(page)) return;
+    if (!allowed(page)) return;
     const item = document.createElement("li");
     const link = document.createElement("a");
     link.className = "nav-link";
@@ -85,7 +80,10 @@
   document.getElementById("current-user-name").textContent = session.name;
   document.getElementById("current-user-role").textContent = session.role;
   document.getElementById("user-avatar").textContent = session.name.trim().charAt(0).toUpperCase();
-  document.getElementById("logout-button").addEventListener("click", returnToLogin);
+  document.getElementById("logout-button").addEventListener("click", (event) => api.busy(event.currentTarget, async () => {
+    try { await api.post('/api/auth/logout'); api.changed(); returnToLogin(); }
+    catch (error) { api.showError(error); }
+  }));
 
   const sidebar = document.getElementById("app-sidebar");
   const workspace = document.getElementById("workspace");
@@ -143,14 +141,28 @@
   setSidebarOpen(false, false);
 
   // This object shares the validated identity with page rendering, not business data.
-  window.VoltixApp = Object.freeze({ session: Object.freeze(session) });
-  shell.hidden = false;
 
   // Recheck pages restored from the browser's back/forward cache after logout.
-  window.addEventListener("pageshow", (event) => {
-    if (!event.persisted) return;
-    const current = readSession();
-    if (!current) returnToLogin();
-    else if (JSON.stringify(current) !== JSON.stringify(session)) window.location.reload();
-  });
+  let checking;
+  function recheck() {
+    if (checking) return checking;
+    checking = (async () => {
+    try {
+      const current = await api.get('/api/auth/me');
+      if (JSON.stringify(current.permissions) !== JSON.stringify(session.permissions)
+          || current.user.updated_at !== session.updated_at) { window.location.reload(); return false; }
+      window.dispatchEvent(new Event('voltix:refresh'));
+      return true;
+    } catch (error) { api.showError(error); return false; }
+    })().finally(() => { checking = null; });
+    return checking;
+  }
+  window.addEventListener('pageshow', (event) => { if (event.persisted) { shell.hidden = true; recheck().then((valid) => { if (valid && app.session) shell.hidden = false; }); } });
+  window.addEventListener('voltix:remote-change', recheck);
+  window.addEventListener('focus', recheck);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') recheck(); });
+  return session;
+  }
+  app.ready = start();
+  app.ready.catch(api.showError);
 })();

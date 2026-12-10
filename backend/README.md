@@ -1,6 +1,6 @@
 # Voltix shared PHP backend
 
-Dependency-free PHP 8.2+ backend, developed and tested on PHP 8.4. It reuses the existing PDO PostgreSQL connection and `voltix` schema. **Only `backend/public` is an HTTP document root.** The frontend and database installation files are unchanged.
+Dependency-free PHP 8.2+ backend, developed and tested on PHP 8.4. It reuses the existing PDO PostgreSQL connection and `voltix` schema. **Only `backend/public` is an HTTP document root.** The Phase 2 frontend uses these existing APIs; database installation files and application services are unchanged.
 
 Implemented: centralized routing, method handling, login/logout/current user, native PHP sessions, CSRF protection, database-backed Admin/Staff authorization, employee CRUD with suspension, safe Admin initialization, validation, JSON errors and transaction helpers. Health retains its original `GET /api/health` response and verified-TLS `SELECT 1` behavior.
 
@@ -85,6 +85,24 @@ Secure defaults use HTTPS cookies. Forwarded headers never disable cookie protec
 
 ## Run and verify
 
+### Same-origin local development
+
+From the repository root in Windows PowerShell:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\backend\bin\serve.ps1
+```
+
+Open **http://127.0.0.1:8000/**. Existing `/index.html`, `/supplier-request.html`, `/pages/*.html`, CSS and JavaScript URLs are preserved. `/api/*` goes unchanged through `public/index.php` and the existing route registry. Stop with Ctrl+C; use `-Port 8001` if necessary. `-PhpPath` overrides the default `$env:USERPROFILE\php\php.exe`.
+
+The launcher binds only `127.0.0.1` and sets `APP_ENV=development` / `SESSION_COOKIE_SECURE=false` for its process, restoring the caller's values when it exits. The router additionally requires PHP's development server, a loopback client and loopback Host header. The existing SessionConfig enforces the loopback-only cookie exception; HttpOnly, SameSite=Strict and path `/api` remain in force. `.env`, database TLS, PHP configuration files and production cookie defaults are unchanged.
+
+`backend/public` remains the document root. `dev-router.php` serves only the named frontend pages and allowlisted public asset paths/types; it checks resolved file targets and never falls back to arbitrary static serving. Dotfiles, backend source, SQL, docs, tests and directory listings are unavailable over HTTP. Do not use this development router for production hosting or serve the repository root with a static server.
+
+Read-only startup checks are `GET /api/health` (verified TLS plus SELECT 1) and `GET /api/auth/csrf` (anonymous PHP session/cookie, no database write). No setup, seed, migration or test suite runs at startup. The connected frontend uses the same origin for sessions, CSRF and business operations; see the [Phase 2 report](../docs/frontend-integration.md).
+
+### Existing backend checks and API-only server
+
 Offline checks do **not** load `.env`, connect to Neon or execute SQL:
 
 ```powershell
@@ -99,6 +117,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\backend\bin\check.ps1 -Php
 ```
 
 This creates a temporary cluster on a random loopback port and installs the existing schema only there. It exercises authentication, employees, catalog, inventory, suppliers, settings and commerce, including an HTTP receiving → checkout → return → inventory/reporting workflow, then runs all 95 existing SQL assertions. Two independent database connections contend for the last unit during checkout and again during a refund. HTTP and race workers use a limited runtime role without ledger UPDATE/DELETE or schema CREATE privileges. The test connector verifies the database name, loopback address and generated cluster's actual data directory before mutations. No existing database is reused, and tests never load `.env` or contact Neon. The runner stops the cluster and removes its verified temporary directory after success. Failed-run files are retained for diagnosis.
+
+Append `-Frontend` to the integration command to run actual headless Chrome/Edge against that same disposable database. It uses the installed Node.js built-ins and browser DevTools protocol, with no npm packages or test framework. Random employee passwords travel through stdin and browser memory; credentials and session identifiers are not printed. Separate Admin, Staff and public browser contexts exercise the complete receiving/sale/partial-and-full-refund flow, management forms, real API pagination/exports, role changes, suspension, expiration and network failures. Browser profiles, downloads and PHP session files stay inside the disposable cluster. `VOLTIX_BROWSER_PATH` can select an already installed Chrome/Edge executable. The optional browser checks fail explicitly if their tools are missing.
 
 Start local HTTP development with process-only overrides (the existing private `.env` does not need editing):
 
@@ -149,7 +169,7 @@ The prompt confirms the password and sends UTF-8 through stdin without a passwor
 & $phpPath backend/bin/init-admin.php --help
 ```
 
-Creation requires employee code/name and refuses a second active Admin. Existing active Admins are left unchanged unless reset is explicit; reset to the current password is a no-op. Setup never promotes Staff or reactivates a suspended account. An existing email/code conflict returns a sanitized error. Keep the chosen password private; no password/hash is printed. Create other accounts through the authenticated employee API. The frontend's public demo passwords are not database credentials.
+Creation requires employee code/name and refuses a second active Admin. Existing active Admins are left unchanged unless reset is explicit; reset to the current password is a no-op. Setup never promotes Staff or reactivates a suspended account. An existing email/code conflict returns a sanitized error. Keep the chosen password private; no password/hash is printed. Create other accounts through the authenticated Users page or employee API. The connected frontend has no demo credentials.
 
 ## Security and extension behavior
 
@@ -180,4 +200,4 @@ Run `bin/check.ps1 -Integration` to execute the offline checks, the combined HTT
 
 On 2026-12-08, the combined check passed syntax checks for 59 PHP files, 94 existing offline checks, 91 shared-foundation checks (including shared CSV regressions), 23 health-route checks, 423 PostgreSQL/HTTP integration checks and all 95 SQL assertions on PHP 8.4.28 and PostgreSQL 18.4. The combined HTTP scenario receives 14 units, sells five, restocks one of two returned units and reconciles ten remaining units across inventory, dashboard and reporting; payment/refund/net amounts are exactly `77.00`/`27.50`/`49.50`.
 
-The browser prototype still needs an API adapter. Production HTTPS/proxy/browser integration, frontend regression tests, deployment and operational backups require separate validation. Hosted credentials and private Admin initialization belong to the deployment operator.
+Phase 2 now supplies the same-origin API client and page controllers, with actual installed-browser checks on the disposable database. See the [integration report](../docs/frontend-integration.md) for current results and limitations. Production HTTPS/proxy deployment and operational backups still require operator setup and validation. Hosted credentials and private Admin initialization belong to the deployment operator.
