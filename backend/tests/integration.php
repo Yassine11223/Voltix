@@ -73,6 +73,19 @@ final class Browser
 
 try {
     $pdo = TestDatabase::connect();
+    expect($pdo->getAttribute(PDO::ATTR_EMULATE_PREPARES) === false, 'PostgreSQL still binds parameters natively');
+    $bound = $pdo->prepare('SELECT CAST(:literal AS text) AS literal, CAST(:number AS integer) AS number, CAST(:flag AS boolean) AS flag');
+    $literal = "quote ' backslash \\ and SQL ; SELECT 1; --";
+    $bound->bindValue(':literal', $literal);
+    $bound->bindValue(':number', 7, PDO::PARAM_INT);
+    $bound->bindValue(':flag', false, PDO::PARAM_BOOL);
+    $bound->execute();
+    $boundResult = $bound->fetch();
+    expect($boundResult['literal'] === $literal && $boundResult['number'] === 7 && $boundResult['flag'] === false,
+        'single-call native binding preserves SQL-looking text, integer and boolean types');
+    expect((int) $pdo->query('SELECT count(*) FROM pg_catalog.pg_prepared_statements')->fetchColumn() === 0,
+        'one-shot native statements do not create named server prepares');
+    unset($bound);
     $users = new PostgresUsers($pdo);
     $setup = new InitialAdmin($users);
     $adminEmail = 'foundation-admin@voltix.test';

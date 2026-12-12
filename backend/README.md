@@ -27,7 +27,7 @@ Health is explicitly registered as a public route in `routes.php`. It calls `Ser
 | `bin/diagnose-db.php` | Existing private read-only TLS/SELECT 1 diagnostic |
 | `bin/check.ps1`, `tests/` | Lint, original offline checks, new offline checks and isolated PostgreSQL/HTTP tests |
 
-The permission catalog and database rules are reused, not duplicated or migrated. Reads use explicit `voltix.*` relations. Runtime PDO uses native prepared statements, nonpersistent connections, exceptions and associative fetches. Transaction helpers enforce READ COMMITTED and roll back failures, including deferred commit failures. The existing last-Admin trigger remains in force.
+The permission catalog and database rules are reused, not duplicated or migrated. Reads use explicit `voltix.*` relations. Runtime PDO uses native parameter binding, nonpersistent connections, exceptions and associative fetches. PostgreSQL's `ATTR_DISABLE_PREPARES` sends each query and its bound parameters together, avoiding named PREPARE/DEALLOCATE round trips; `ATTR_EMULATE_PREPARES` remains false. Transaction helpers enforce READ COMMITTED and roll back failures, including deferred commit failures. The existing last-Admin trigger remains in force.
 
 ## Configuration
 
@@ -100,6 +100,26 @@ The launcher binds only `127.0.0.1` and sets `APP_ENV=development` / `SESSION_CO
 `backend/public` remains the document root. `dev-router.php` serves only the named frontend pages and allowlisted public asset paths/types; it checks resolved file targets and never falls back to arbitrary static serving. Dotfiles, backend source, SQL, docs, tests and directory listings are unavailable over HTTP. Do not use this development router for production hosting or serve the repository root with a static server.
 
 Read-only startup checks are `GET /api/health` (verified TLS plus SELECT 1) and `GET /api/auth/csrf` (anonymous PHP session/cookie, no database write). No setup, seed, migration or test suite runs at startup. The connected frontend uses the same origin for sessions, CSRF and business operations; see the [Phase 2 report](../docs/frontend-integration.md).
+
+### Local page-loading performance
+
+The Windows PHP development server handles requests in one process. Frontend `Promise.all` does not make its database work concurrent; requests wait behind each other. PHP's `PHP_CLI_SERVER_WORKERS` option is not supported on Windows ([PHP manual](https://www.php.net/manual/en/features.commandline.webserver.php)). `Services` shares one lazy PDO connection within a request; every subsequent HTTP request opens another verified-TLS connection. Native PHP sessions also retain their file lock until the request finishes.
+
+Identical GETs now share only an in-flight request. Entries disappear on success or failure, and writes invalidate sharing before and after completion, so post-write reads cannot join an older request. Abortable requests and CSV responses remain independent. There is no settled-response, identity, localStorage or cross-page business-data cache. Every API request still validates the current session and database account/permissions. Initial navigation checks identity once; foreground transitions coalesce focus/visibility notifications, while cross-tab changes and back/forward restoration still revalidate and refresh.
+
+Products loads products, categories, suppliers and settings, without an unused inventory summary. Suppliers loads products and suppliers; its unused categories, settings and inventory-summary reads are omitted. Inventory retains its summary and movement reads.
+
+Read-only measurements on 2026-12-11 used the existing Neon configuration and verified TLS. Three simultaneous session-free health requests completed at 1.53, 3.94 and 5.37 seconds, confirming serialization. Fresh connections typically took about one second; the inventory view itself executed in about 0.1 milliseconds. A one-shot query including statement cleanup took about 414 ms with named prepares and 135 ms with single-call native binding. The driver option is documented in the [PHP PostgreSQL manual](https://www.php.net/manual/en/class.pdo-pgsql.php#pdo-pgsql.constants.attr-disable-prepares).
+
+Two interleaved samples of the Products startup service-query workload, including a fresh connection and account/permission reads per resource, totaled **18.00-22.45 seconds before** and **7.50-7.88 seconds after**. These were CLI read-only profiles of the actual SQL/services, not authenticated browser-navigation measurements; diagnostic transaction setup/rollback was excluded. No login, password initialization or Neon record writes were performed. Remaining connection/network latency and the single-process Windows server still limit navigation speed, especially on pages with many independent API requests. Reload the page to load the updated JavaScript.
+
+Offline scheduling/security regressions require only the existing Node.js installation and never read `.env` or access a database:
+
+```powershell
+node backend/tests/frontend-unit.cjs
+```
+
+The performance change passed 31 offline frontend scheduling/security checks, 94 existing offline PHP checks, 94 shared-foundation checks, 23 health-route checks, 427 disposable PostgreSQL/HTTP checks, 117 installed-browser/exact-data checks and all 95 SQL assertions. Browser checks confirm one identity request per Products navigation, no unused summary request, one HTTP request for simultaneous identical reads, and a fresh request for a subsequent read. Integration tests exercise native text/integer/boolean binding, injection handling, sessions, CSRF, role changes, suspension, expiry and post-write stock reconciliation on the isolated local database.
 
 ### Existing backend checks and API-only server
 

@@ -106,7 +106,18 @@ let configuration;
   console.log('Browser: Admin login and all ten workspace pages initialized.');
 
   stage = 'real API pagination and complete-list sorting';
-  await admin.goto('/pages/products.html'); await admin.fill('#search', 'BROWSER-PAGE-'); await delay(350);
+  let requestStart = connection.events.length;
+  await admin.goto('/pages/products.html');
+  const requested = () => connection.events.slice(requestStart).filter((event) => event.sessionId === admin.session
+    && event.method === 'Network.requestWillBeSent').map((event) => new URL(event.params.request.url).pathname);
+  expect(requested().filter((url) => url === '/api/auth/me').length === 1, 'Products checks identity once on navigation');
+  expect(!requested().includes('/api/inventory/summary'), 'Products does not load an unused inventory summary');
+  requestStart = connection.events.length;
+  await admin.api("Promise.all([window.VoltixAPI.get('/api/categories'),window.VoltixAPI.get('/api/categories')]).then(()=>true)");
+  expect(requested().filter((url) => url === '/api/categories').length === 1, 'concurrent identical browser GETs share one HTTP request');
+  await admin.api("window.VoltixAPI.get('/api/categories').then(()=>true)");
+  expect(requested().filter((url) => url === '/api/categories').length === 2, 'later browser GET fetches fresh data');
+  await admin.fill('#search', 'BROWSER-PAGE-'); await delay(350);
   expect(await admin.evaluate("document.getElementById('pagination').textContent.includes('of 101') && document.querySelectorAll('#productRows tr').length === 10"), 'complete 101-product dataset paginated in the UI');
   expect(connection.events.some((e) => e.sessionId === admin.session && e.method === 'Network.requestWillBeSent' && e.params.request.url.includes('/api/products?page=2&per_page=100')), 'second real backend product page retrieved');
   await admin.click('#next'); expect(await admin.evaluate("document.getElementById('productRows').textContent.includes('Pagination product 011')"), 'next UI page follows complete catalog ordering');

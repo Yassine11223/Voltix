@@ -2,6 +2,7 @@
   'use strict';
   let token = null;
   let tokenRequest = null;
+  const reads = new Map();
   let pending = 0;
   let mounts = 0, mountFailed = false;
   const domReady = document.readyState === 'loading'
@@ -46,7 +47,22 @@
     if (!tokenRequest) tokenRequest = request('/api/auth/csrf', { auth: false }).then((data) => data.csrf_token).finally(() => { tokenRequest = null; });
     return tokenRequest;
   }
-  async function request(path, options = {}) {
+  function request(path, options = {}) {
+    const method = options.method || 'GET';
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+      // A refresh after a mutation must never join a read started before it settled.
+      reads.clear();
+      return sendRequest(path, options).finally(() => reads.clear());
+    }
+    if (method !== 'GET' || options.signal || options.raw || options.body !== undefined) return sendRequest(path, options);
+    const key = JSON.stringify([path, queryString(options.query), options.headers || {}, options.auth !== false, !!options.metadata]);
+    if (!reads.has(key)) {
+      const read = sendRequest(path, options).finally(() => { if (reads.get(key) === read) reads.delete(key); });
+      reads.set(key, read);
+    }
+    return reads.get(key);
+  }
+  async function sendRequest(path, options = {}) {
     if (!/^\/api(?:\/|$)/.test(path)) throw new Error('Use a same-origin API path.');
     const { method = 'GET', body, query, headers = {}, auth = true, protect = true, raw = false, signal } = options;
     const write = !['GET', 'HEAD', 'OPTIONS'].includes(method);
