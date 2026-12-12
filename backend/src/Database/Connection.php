@@ -27,6 +27,9 @@ final class Connection
                     PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                     PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                     PDO::ATTR_EMULATE_PREPARES => false,
+                    // Keep native parameter binding, without PREPARE/DEALLOCATE round trips
+                    // for the short-lived statements used by these request-scoped connections.
+                    (PHP_VERSION_ID >= 80400 ? \Pdo\Pgsql::ATTR_DISABLE_PREPARES : PDO::PGSQL_ATTR_DISABLE_PREPARES) => true,
                     PDO::ATTR_PERSISTENT => false,
                     PDO::ATTR_TIMEOUT => $configuration->timeout(),
                 ],

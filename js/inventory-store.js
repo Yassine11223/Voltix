@@ -6,13 +6,15 @@
   async function refresh() {
     if (refreshing) return refreshing;
     refreshing = (async () => {
+      const inventoryPage = location.pathname.endsWith('/inventory.html');
+      const suppliersPage = location.pathname.endsWith('/suppliers.html');
       const result = await Promise.all([
-        location.pathname.endsWith('/inventory.html') ? api.all('/api/inventory') : can('product:read') ? api.all('/api/products') : [],
-        can('product:read') ? api.all('/api/categories') : [],
+        inventoryPage ? api.all('/api/inventory') : can('product:read') ? api.all('/api/products') : [],
+        !suppliersPage && can('product:read') ? api.all('/api/categories') : [],
         can('supplier:read') ? api.all('/api/suppliers') : [],
-        can('pos:sell') ? api.get('/api/settings') : { settings: {} },
-        location.pathname.endsWith('/inventory.html') && can('movement:read') ? api.all('/api/stock-movements') : [],
-        can('inventory:read') ? api.get('/api/inventory/summary') : null,
+        !suppliersPage && can('pos:sell') ? api.get('/api/settings') : { settings: {} },
+        inventoryPage && can('movement:read') ? api.all('/api/stock-movements') : [],
+        inventoryPage && can('inventory:read') ? api.get('/api/inventory/summary') : null,
       ]);
       products = result[0].map(data.product); categories = result[1]; suppliers = result[2].map(data.supplier);
       settings = data.settings(result[3].settings); movements = result[4].map(data.movement); summary = result[5];

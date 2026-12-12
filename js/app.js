@@ -159,8 +159,19 @@
   }
   window.addEventListener('pageshow', (event) => { if (event.persisted) { shell.hidden = true; recheck().then((valid) => { if (valid && app.session) shell.hidden = false; }); } });
   window.addEventListener('voltix:remote-change', recheck);
-  window.addEventListener('focus', recheck);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') recheck(); });
+  // Focus and visibility usually describe the same return to the page. Check once
+  // per foreground transition, without a time-based identity or business-data cache.
+  let foreground = document.visibilityState === 'visible' && document.hasFocus();
+  function foregroundChanged() {
+    const current = document.visibilityState === 'visible' && document.hasFocus();
+    const returned = current && !foreground;
+    foreground = current;
+    // Initial navigation already checks identity and loads fresh authorized data.
+    if (returned && document.body.dataset.ready === 'true') recheck();
+  }
+  window.addEventListener('blur', foregroundChanged);
+  window.addEventListener('focus', foregroundChanged);
+  document.addEventListener('visibilitychange', foregroundChanged);
   return session;
   }
   app.ready = start();
