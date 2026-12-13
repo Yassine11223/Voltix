@@ -143,9 +143,49 @@ function csvRows(array $response): array
     return $rows;
 }
 
+/** Freeze public CSV contracts before moving their response formatting into the controller. */
+function testCommerceCsvContracts(Browser $admin, Browser $staff): void
+{
+    $exports = [
+        '/api/sales/export' => ['sales.csv', ['id', 'sale_code', 'state', 'sold_at', 'cashier_id', 'cashier_name', 'customer_name', 'note', 'discount_type', 'discount_value', 'subtotal', 'discount_amount', 'tax_rate', 'tax_amount', 'total', 'currency_symbol', 'payment_method', 'amount_tendered', 'change_due', 'items_count', 'units_sold', 'refunded_total', 'net_total', 'status']],
+        '/api/reports/summary/export' => ['voltix-summary.csv', ['sales_count', 'gross_sales', 'refunds', 'net_sales', 'average_sale', 'units_sold']],
+        '/api/reports/sales-trend/export' => ['voltix-sales-trend.csv', ['period', 'sales_count', 'gross_sales', 'refunds', 'net_sales']],
+        '/api/reports/products/export' => ['voltix-products.csv', ['product_id', 'product_name', 'sku', 'units_sold', 'gross_sales', 'refunds', 'net_sales']],
+        '/api/reports/cashiers/export' => ['voltix-cashiers.csv', ['cashier_id', 'cashier_name', 'sales_count', 'gross_sales', 'refunds', 'net_sales']],
+        '/api/reports/inventory/export' => ['voltix-inventory.csv', ['product_id', 'sku', 'name', 'stock', 'cost', 'inventory_value']],
+    ];
+    foreach ($exports as $path => [$filename, $columns]) {
+        $response = $admin->request('GET', $path);
+        $rows = csvRows($response);
+        expect($rows[0] === $columns, $path . ' preserves exact CSV column order');
+        expect(stripos($response['headers'], 'Content-Disposition: attachment; filename="' . $filename . '"') !== false,
+            $path . ' preserves the download filename');
+        foreach (['Cache-Control: no-store', 'X-Content-Type-Options: nosniff', 'Referrer-Policy: no-referrer'] as $header) {
+            expect(stripos($response['headers'], $header) !== false, $path . ' preserves ' . $header);
+        }
+        expect(str_ends_with($response['body'], "\r\n"), $path . ' uses the existing CRLF record ending');
+        $head = $admin->request('HEAD', $path);
+        expect($head['status'] === 200 && $head['body'] === ''
+            && stripos($head['headers'], 'Content-Type: text/csv') !== false
+            && stripos($head['headers'], 'Content-Disposition: attachment; filename="' . $filename . '"') !== false,
+            $path . ' preserves HEAD status, headers and empty body');
+        commerceRejected($staff->request('GET', $path), [403], $path . ' remains admin-only');
+        $query = str_contains($path, '/inventory/') ? '?category_id=9223372036854775807' : '?date_to=1999-01-01';
+        $empty = csvRows($admin->request('GET', $path . $query));
+        expect($empty[0] === $columns, $path . ' preserves column headers without matching records');
+        if (str_contains($path, '/summary/')) {
+            expect($empty === [$columns, ['0', '0.00', '0.00', '0.00', '0.00', '0']],
+                'empty summary CSV preserves the zero aggregate row');
+        } else {
+            expect($empty === [$columns], $path . ' returns a header-only CSV without matching records');
+        }
+    }
+}
+
 function testCommerceReporting(PDO $db, Browser $admin, Browser $staff, string $adminToken, string $staffToken,
     string $adminId, string $staffId, string $first, string $second, string $saleId, string $categoryId): void
 {
+    testCommerceCsvContracts($admin, $staff);
     $dashboard = commerceData($admin->request('GET', '/api/dashboard'), 200, 'admin dashboard');
     expect($dashboard['sales_count'] === 2 && $dashboard['gross_sales'] === '4.45' && $dashboard['refunds'] === '3.31'
         && $dashboard['net_sales'] === '1.14' && $dashboard['units_sold'] === 4, 'dashboard totals include each payment and refund once');

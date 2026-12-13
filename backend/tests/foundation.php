@@ -21,6 +21,287 @@ use Voltix\Http\Router;
 use Voltix\Modules\ModuleSupport;
 use Voltix\Validation\Validator;
 
+
+/** In-memory doubles: these tests never load .env or connect to a database. */
+final class RouteContractStatement extends PDOStatement
+{
+    public function __construct(private readonly mixed $value = 1, private readonly array $rows = []) {}
+    public function fetchColumn(int $column = 0): mixed { return $this->value; }
+    public function execute(?array $params = null): bool { return true; }
+    public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array { return $this->rows; }
+}
+final class RouteContractConnection extends PDO
+{
+    public array $queries = [];
+    public ?array $rows = null;
+    public function __construct() {}
+    public function query(string $query, ?int $fetchMode = null, mixed ...$args): PDOStatement|false
+    {
+        $this->queries[] = $query;
+        if ($query !== 'SELECT 1') { throw new LogicException('Unexpected SQL in offline route tests.'); }
+        return new RouteContractStatement();
+    }
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        $this->queries[] = $query;
+        if ($this->rows === null) { throw new LogicException('Business SQL is disabled in offline route tests.'); }
+        return new RouteContractStatement(rows: $this->rows);
+    }
+}
+final class RouteContractSession implements \Voltix\Auth\SessionStore
+{
+    public int $checks = 0;
+    public int $destroyed = 0;
+    public function csrfToken(): string { return str_repeat('a', 64); }
+    public function verifyCsrf(string $token): void
+    {
+        $this->checks++;
+        if (!hash_equals($this->csrfToken(), $token)) { throw new ApiException(403, 'CSRF_FAILED', 'Invalid CSRF token.'); }
+    }
+    public function identity(): ?array { return null; }
+    public function establish(array $user): void {}
+    public function destroy(): void { $this->destroyed++; }
+}
+function testApiRouteContracts(): void
+{
+    // Frozen from origin/main 52ba2ae before extraction: method, path, permissions, public, roles, CSRF.
+    $expected = [
+        ['POST', '/api/sales', ['pos:sell'], false, [], true],
+        ['GET', '/api/sales', [], false, [], true],
+        ['GET', '/api/sales/export', ['sales:export'], false, ['admin'], true],
+        ['POST', '/api/returns', [], false, [], true],
+        ['GET', '/api/returns', [], false, [], true],
+        ['GET', '/api/sales/{id}', [], false, [], true],
+        ['GET', '/api/sales/{id}/receipt', [], false, [], true],
+        ['GET', '/api/returns/{id}', [], false, [], true],
+        ['GET', '/api/returns/{id}/receipt', [], false, [], true],
+        ['GET', '/api/dashboard', ['dashboard:read'], false, [], true],
+        ['GET', '/api/reports/summary', ['reports:read'], false, ['admin'], true],
+        ['GET', '/api/reports/sales-trend', ['reports:read'], false, ['admin'], true],
+        ['GET', '/api/reports/products', ['reports:read'], false, ['admin'], true],
+        ['GET', '/api/reports/cashiers', ['reports:read'], false, ['admin'], true],
+        ['GET', '/api/reports/inventory', ['reports:read'], false, ['admin'], true],
+        ['GET', '/api/reports/{type}/export', ['reports:read'], false, ['admin'], true],
+        ['GET', '/api/health', [], true, [], true],
+        ['GET', '/api/auth/csrf', [], true, [], true],
+        ['POST', '/api/auth/login', [], true, [], true],
+        ['GET', '/api/auth/me', [], false, [], true],
+        ['POST', '/api/auth/logout', [], false, [], true],
+        ['GET', '/api/users', ['users:write'], false, ['admin'], true],
+        ['GET', '/api/users/{id}', ['users:write'], false, ['admin'], true],
+        ['POST', '/api/users', ['users:write'], false, ['admin'], true],
+        ['PATCH', '/api/users/{id}', ['users:write'], false, ['admin'], true],
+        ['DELETE', '/api/users/{id}', ['users:write'], false, ['admin'], true],
+        ['GET', '/api/products', ['product:read'], false, [], true],
+        ['GET', '/api/products/export', ['product:read'], false, [], true],
+        ['GET', '/api/products/{id}', ['product:read'], false, [], true],
+        ['POST', '/api/products', ['product:write'], false, [], true],
+        ['PATCH', '/api/products/{id}', ['product:write'], false, [], true],
+        ['DELETE', '/api/products/{id}', ['product:delete'], false, [], true],
+        ['GET', '/api/categories', ['product:read'], false, [], true],
+        ['POST', '/api/categories', ['product:write'], false, [], true],
+        ['PATCH', '/api/categories/{id}', ['product:write'], false, [], true],
+        ['DELETE', '/api/categories/{id}', ['product:write'], false, [], true],
+        ['GET', '/api/inventory', ['inventory:read'], false, [], true],
+        ['GET', '/api/inventory/export', ['inventory:read'], false, [], true],
+        ['GET', '/api/inventory/summary', ['inventory:read'], false, [], true],
+        ['GET', '/api/stock-movements', ['movement:read'], false, [], true],
+        ['GET', '/api/stock-movements/export', ['movement:read'], false, [], true],
+        ['POST', '/api/inventory/initial', ['inventory:write'], false, [], true],
+        ['POST', '/api/inventory/adjustments', ['inventory:write'], false, [], true],
+        ['GET', '/api/stock-receipts', ['inventory:write'], false, [], true],
+        ['GET', '/api/stock-receipts/{id}', ['inventory:write'], false, [], true],
+        ['POST', '/api/stock-receipts', ['inventory:write'], false, [], true],
+        ['GET', '/api/suppliers', ['supplier:read'], false, [], true],
+        ['GET', '/api/suppliers/{id}', ['supplier:read'], false, [], true],
+        ['POST', '/api/suppliers', ['supplier:write'], false, [], true],
+        ['PATCH', '/api/suppliers/{id}', ['supplier:write'], false, [], true],
+        ['DELETE', '/api/suppliers/{id}', ['supplier:delete'], false, [], true],
+        ['POST', '/api/supplier-requests', [], true, [], false],
+        ['GET', '/api/supplier-requests', ['supplier:write'], false, [], true],
+        ['GET', '/api/supplier-requests/{id}', ['supplier:write'], false, [], true],
+        ['POST', '/api/supplier-requests/{id}/review', ['supplier:write'], false, [], true],
+        ['GET', '/api/settings', ['pos:sell'], false, [], true],
+        ['PATCH', '/api/settings', ['settings:write'], false, [], true],
+    ];
+    $requiredControllers = ['HealthController', 'AuthController', 'UserController', 'ProductController',
+        'InventoryController', 'SupplierController', 'SettingsController', 'CommerceController'];
+    $connection = new RouteContractConnection();
+    $session = new RouteContractSession();
+    $services = new \Voltix\Services($connection, $session);
+    $actor = null;
+    $router = new Router(static function () use (&$actor): ?array { return $actor; },
+        static fn (Request $request) => $session->verifyCsrf($request->header('X-CSRF-Token')));
+    (require dirname(__DIR__) . '/routes.php')($router, $services);
+    $routes = (new ReflectionProperty($router, 'routes'))->getValue($router);
+    expect($connection->queries === [] && $session->checks === 0, 'route/controller construction is lazy');
+    $actual = array_map(static fn (array $route): array => [
+        $route['method'], $route['path'], $route['permissions'], $route['public'], $route['roles'], $route['csrf'],
+    ], $routes);
+    expect(count($actual) === 57 && $actual === $expected, 'all 57 routes retain original order, methods, paths and security metadata');
+    foreach ($requiredControllers as $name) {
+        expect(class_exists('Voltix\\Controllers\\' . $name), 'required controller exists: ' . $name);
+    }
+    foreach ($routes as $route) {
+        $path = $route['path'];
+        $name = match (true) {
+            $path === '/api/health' => 'HealthController',
+            str_starts_with($path, '/api/auth/') => 'AuthController',
+            str_starts_with($path, '/api/users') => 'UserController',
+            str_starts_with($path, '/api/products'), str_starts_with($path, '/api/categories') => 'ProductController',
+            str_starts_with($path, '/api/inventory'), str_starts_with($path, '/api/stock-') => 'InventoryController',
+            str_starts_with($path, '/api/supplier') => 'SupplierController',
+            $path === '/api/settings' => 'SettingsController',
+            default => 'CommerceController',
+        };
+        $owner = (new ReflectionFunction($route['handler']))->getClosureThis();
+        $class = 'Voltix\\Controllers\\' . $name;
+        expect($owner instanceof $class, $route['method'] . ' ' . $path . ' is bound to its controller');
+    }
+    $app = new Application(static fn () => null, $router);
+    $fullActor = ['id' => '1', 'name' => 'Offline Actor', 'email' => 'offline@voltix.test', 'role_code' => 'admin',
+        'status' => 'active', 'password_hash' => 'offline-only', 'updated_at' => '2026-01-01T00:00:00+00:00',
+        'permissions' => array_values(array_unique(array_merge(['sales:read:all', 'returns:read:all', 'returns:process:all'],
+            ...array_column($routes, 'permissions'))))];
+    foreach ($routes as $route) {
+        $path = str_replace(['{id}', '{type}'], ['1', 'summary'], $route['path']);
+        if (!$route['public']) {
+            $actor = null;
+            $before = $session->checks;
+            $response = $app->handle($route['method'], $path, ['Content-Type' => 'application/json'], '{');
+            expect($response->status === 401 && $response->payload['error']['code'] === 'UNAUTHENTICATED'
+                && $session->checks === $before, 'authenticate before CSRF/action: ' . $route['method'] . ' ' . $path);
+            if ($route['permissions'] !== [] || $route['roles'] !== []) {
+                $actor = array_replace($fullActor, ['role_code' => 'staff', 'permissions' => []]);
+                $response = $app->handle($route['method'], $path, ['Content-Type' => 'application/json'], '{');
+                expect($response->status === 403 && $response->payload['error']['code'] === 'FORBIDDEN',
+                    'permission/role guard before action: ' . $route['method'] . ' ' . $path);
+            }
+        }
+        if (!in_array($route['method'], ['GET', 'HEAD', 'OPTIONS'], true)) {
+            $actor = $fullActor;
+            if ($route['csrf']) {
+                $response = $app->handle($route['method'], $path, ['Content-Type' => 'application/json'], '{');
+                expect($response->status === 403 && $response->payload['error']['code'] === 'CSRF_FAILED',
+                    'write keeps CSRF: ' . $route['method'] . ' ' . $path);
+            }
+            $response = $app->handle($route['method'], $path,
+                ['Content-Type' => 'application/json', 'X-CSRF-Token' => $session->csrfToken()], '{');
+            $code = $route['method'] === 'DELETE' || $path === '/api/auth/logout' ? 'UNEXPECTED_BODY' : 'INVALID_JSON';
+            expect($response->status === 400 && $response->payload['error']['code'] === $code,
+                'action preserves body parsing: ' . $route['method'] . ' ' . $path);
+        }
+    }
+    expect($connection->queries === [], 'rejected requests never issue business SQL');
+    $actor = array_replace($fullActor, ['role_code' => 'staff', 'permissions' => ['users:write']]);
+    expect($app->handle('GET', '/api/users')->status === 403, 'users permission cannot bypass required Admin role');
+    $actor = $fullActor;
+    $response = $app->handle('GET', '/api/auth/csrf');
+    expect($response->status === 200 && $response->payload === ['success' => true, 'data' => ['csrf_token' => $session->csrfToken()]],
+        'anonymous CSRF response contract');
+    $response = $app->handle('GET', '/api/auth/me');
+    expect($response->status === 200 && $response->payload['data']['user']['id'] === '1'
+        && !isset($response->payload['data']['user']['password_hash'])
+        && $response->payload['data']['permissions'] === $fullActor['permissions']
+        && $response->payload['data']['csrf_token'] === $session->csrfToken(), 'current-user response retains public fields, permissions and CSRF');
+    $response = $app->handle('POST', '/api/auth/logout', ['X-CSRF-Token' => $session->csrfToken()]);
+    expect($response->status === 200 && $response->payload === ['success' => true, 'data' => ['logged_out' => true]]
+        && $session->destroyed === 1, 'logout accepts an empty body and preserves its response/session call');
+    $response = $app->handle('GET', '/api/health');
+    expect($response->status === 200 && $response->payload === ['success' => true, 'data' => ['status' => 'ok']]
+        && $connection->queries === ['SELECT 1'], 'health retains its public probe/response contract using a PDO double');
+    $before = $connection->queries;
+    expect($app->handle('GET', '/api/not-a-route')->status === 404
+        && $app->handle('PUT', '/api/health')->headers['Allow'] === 'GET, HEAD'
+        && $connection->queries === $before, '404/405 retain lazy behavior and Allow headers');
+}
+
+/** Query models return data; controllers own HTTP/CSV presentation, including empty exports. */
+function testExportPresentationBoundary(): void
+{
+    $connection = new RouteContractConnection();
+    $session = new RouteContractSession();
+    $actor = ['id' => '1', 'role_code' => 'admin', 'status' => 'active',
+        'permissions' => ['sales:read:all', 'sales:export', 'reports:read']];
+    $staff = ['id' => '2', 'role_code' => 'staff', 'status' => 'active',
+        'permissions' => ['sales:read:own', 'sales:export', 'reports:read']];
+    $router = new Router(static fn () => $actor, static fn () => null);
+    (require dirname(__DIR__) . '/routes.php')($router, new \Voltix\Services($connection, $session));
+    $app = new Application(static fn () => null, $router);
+    $documents = new \Voltix\Commerce\Documents($connection);
+    $reporting = new \Voltix\Commerce\Reporting($connection);
+    // Headers are frozen independently of the model constants and controller implementation.
+    $exports = [
+        '/api/sales/export' => ['sales.csv', ['id', 'sale_code', 'state', 'sold_at', 'cashier_id', 'cashier_name', 'customer_name', 'note', 'discount_type', 'discount_value', 'subtotal', 'discount_amount', 'tax_rate', 'tax_amount', 'total', 'currency_symbol', 'payment_method', 'amount_tendered', 'change_due', 'items_count', 'units_sold', 'refunded_total', 'net_total', 'status'], static fn (array $actor, array $query) => $documents->saleExport($actor, $query)],
+        '/api/reports/summary/export' => ['voltix-summary.csv', ['sales_count', 'gross_sales', 'refunds', 'net_sales', 'average_sale', 'units_sold'], static fn (array $actor, array $query) => $reporting->export($actor, 'summary', $query)],
+        '/api/reports/sales-trend/export' => ['voltix-sales-trend.csv', ['period', 'sales_count', 'gross_sales', 'refunds', 'net_sales'], static fn (array $actor, array $query) => $reporting->export($actor, 'sales-trend', $query)],
+        '/api/reports/products/export' => ['voltix-products.csv', ['product_id', 'product_name', 'sku', 'units_sold', 'gross_sales', 'refunds', 'net_sales'], static fn (array $actor, array $query) => $reporting->export($actor, 'products', $query)],
+        '/api/reports/cashiers/export' => ['voltix-cashiers.csv', ['cashier_id', 'cashier_name', 'sales_count', 'gross_sales', 'refunds', 'net_sales'], static fn (array $actor, array $query) => $reporting->export($actor, 'cashiers', $query)],
+        '/api/reports/inventory/export' => ['voltix-inventory.csv', ['product_id', 'sku', 'name', 'stock', 'cost', 'inventory_value'], static fn (array $actor, array $query) => $reporting->export($actor, 'inventory', $query)],
+    ];
+    $body = static function (JsonResponse $response, bool $head = false): string {
+        ob_start();
+        $response->send($head);
+        return ob_get_clean();
+    };
+    $csvRows = static function (string $csv): array {
+        $stream = fopen('php://memory', 'r+');
+        fwrite($stream, $csv);
+        rewind($stream);
+        $rows = [];
+        while (($row = fgetcsv($stream, escape: '')) !== false) { $rows[] = $row; }
+        fclose($stream);
+        return $rows;
+    };
+    foreach ($exports as $path => [$filename, $columns, $read]) {
+        $connection->rows = [];
+        expect($read($actor, []) === ['columns' => $columns, 'rows' => []],
+            $path . ' model returns ordered data, including headers for empty results');
+        $response = $app->handle('GET', $path);
+        expect($response instanceof CsvResponse && $response->status === 200
+            && $response->headers['Content-Disposition'] === 'attachment; filename="' . $filename . '"',
+            $path . ' controller owns the CSV response and filename');
+        expect($body($response) === '"' . implode('","', $columns) . "\"\r\n",
+            $path . ' empty export preserves exact CSV bytes');
+        $head = $app->handle('HEAD', $path);
+        expect($head instanceof CsvResponse && $body($head, true) === '',
+            $path . ' controller response supports bodyless HEAD');
+        $before = count($connection->queries);
+        apiError(static fn () => $read($staff, []), 403, 'FORBIDDEN');
+        apiError(static fn () => $read($actor, ['page' => '1']), 422, 'VALIDATION_ERROR');
+        expect(count($connection->queries) === $before, $path . ' model rejects role/filter violations before queries');
+        $connection->rows = array_fill(0, 10001, []);
+        apiError(static fn () => $read($actor, []), 422, 'EXPORT_LIMIT');
+    }
+    $connection->rows = [];
+    $before = count($connection->queries);
+    apiError(static fn () => $reporting->export($actor, 'unknown', []), 404, 'NOT_FOUND');
+    expect(count($connection->queries) === $before, 'unknown report export fails before querying');
+
+    $sale = array_fill_keys($exports['/api/sales/export'][1], '');
+    $sale = array_replace($sale, ['id' => '9223372036854775807', 'sold_at' => '2026-01-01T00:00:00.000000+00:00',
+        'customer_name' => '=SUM(1,2) "customer"',
+        'total' => '999999999999.99', 'refunded_total' => '0', 'items_count' => '2', 'units_sold' => '2']);
+    $connection->rows = [$sale];
+    $data = $documents->saleExport($actor, []);
+    expect($data['rows'][0] === array_replace($sale, ['refunded_total' => '0.00', 'items_count' => 2, 'units_sold' => 2]),
+        'sales model preserves exact money/IDs and leaves CSV escaping to presentation');
+    $csv = $csvRows($body($app->handle('GET', '/api/sales/export')));
+    $record = array_combine($csv[0], $csv[1]);
+    expect($record['id'] === '9223372036854775807' && $record['total'] === '999999999999.99'
+        && $record['customer_name'] === "'=SUM(1,2) \"customer\"" && $record['refunded_total'] === '0.00',
+        'sales controller preserves column alignment, exact money and spreadsheet formula protection');
+
+    $inventory = ['product_id' => '9223372036854775807', 'sku' => '=SUM(1,2)', 'name' => "quote, \"item\"\nnext line",
+        'stock' => '-2', 'cost' => '0.50', 'inventory_value' => '-1.00'];
+    $connection->rows = [$inventory];
+    expect($reporting->export($actor, 'inventory', [])['rows'] === [array_replace($inventory, ['stock' => -2])],
+        'report model returns typed counts and unescaped data');
+    $csv = $csvRows($body($app->handle('GET', '/api/reports/inventory/export')));
+    expect($csv[1] === ['9223372036854775807', "'=SUM(1,2)", "quote, \"item\"\nnext line", '-2', '0.50', '-1.00'],
+        'report controller preserves multiline text, formula protection and signed numeric values');
+}
+
 $checks = 0;
 function expect(bool $condition, string $label): void
 {
@@ -42,6 +323,8 @@ function apiError(Closure $action, int $status, string $code): void
 }
 
 try {
+    testApiRouteContracts();
+    testExportPresentationBoundary();
     expect(ModuleSupport::publicRow(['product_id' => 123, 'quantity_change' => -1], true,
         ['product_id', 'quantity_change']) === ['product_id' => '123', 'quantity_change' => -1],
         'movement foreign key is a string while quantities remain integers');
