@@ -6,6 +6,8 @@
 .brand-dot { color: #77aaff; }
 .sidebar-caption { margin: 38px 14px 14px; color: #9caecc; font-size: 9px; font-weight: 600; letter-spacing: 1.7px; }
 .nav-list { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.nav-group-label { display: block; padding: 6px 14px; color: #9caecc; font-size: 10px; font-weight: 600; }
+.nav-list .nav-children { padding-left: 12px; }
 .nav-link { display: flex; align-items: center; gap: 13px; min-height: 44px; padding: 11px 14px; border: 1px solid transparent; border-radius: 8px; text-decoration: none; font-size: 12px; transition: color 150ms, background 150ms; }
 .nav-link:hover { color: white; background: #ffffff0b; }
 .nav-link[aria-current="page"] { border-color: #5f94ff38; color: #fff; background: #2456e8; box-shadow: 0 4px 12px #030d2526; }
