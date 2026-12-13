@@ -1,3 +1,111 @@
+// Application-configured adjacency list: parent_id references another menu item's id.
+window.VoltixNavigation = (() => {
+  "use strict";
+  const items = Object.freeze([
+    { id: 'dashboard', parent_id: null, page: 'dashboard', label: 'Dashboard' },
+    { id: 'pos', parent_id: null, page: 'pos', label: 'POS' },
+    { id: 'catalog', parent_id: null, page: null, label: 'Catalog' },
+    { id: 'products', parent_id: 'catalog', page: 'products', label: 'Products' },
+    { id: 'inventory', parent_id: 'catalog', page: 'inventory', label: 'Inventory' },
+    { id: 'sales', parent_id: null, page: 'sales', label: 'Sales' },
+    { id: 'suppliers', parent_id: null, page: 'suppliers', label: 'Suppliers' },
+    { id: 'reports', parent_id: null, page: 'reports', label: 'Reports' },
+    { id: 'users', parent_id: null, page: 'users', label: 'Users' },
+    { id: 'returns', parent_id: null, page: 'returns', label: 'Returns' },
+    { id: 'settings', parent_id: null, page: 'settings', label: 'Settings' },
+  ].map(Object.freeze));
+  const pages = new Set(items.filter((item) => item.page !== null).map((item) => item.page));
+
+  function tree(entries, canVisit) {
+    if (!Array.isArray(entries)) throw new Error('Menu configuration must be an array.');
+    const byId = new Map(), destinations = new Set(), children = new Map(), roots = [];
+    for (const entry of entries) {
+      if (!entry || typeof entry.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(entry.id)
+          || typeof entry.label !== 'string' || !entry.label.trim()) throw new Error('Invalid menu item.');
+      if (byId.has(entry.id)) throw new Error('Duplicate menu ID.');
+      if (entry.parent_id !== null && (typeof entry.parent_id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(entry.parent_id))) {
+        throw new Error('Invalid menu parent ID.');
+      }
+      if (entry.page !== null) {
+        if (!pages.has(entry.page)) throw new Error('Unknown menu destination.');
+        if (destinations.has(entry.page)) throw new Error('Duplicate menu destination.');
+        destinations.add(entry.page);
+      }
+      byId.set(entry.id, entry);
+      children.set(entry.id, []);
+    }
+    for (const entry of entries) {
+      if (entry.parent_id === null) roots.push(entry);
+      else {
+        const parent = byId.get(entry.parent_id);
+        if (!parent) throw new Error('Unknown menu parent.');
+        if (parent.page !== null) throw new Error('Menu parents must be groups.');
+        children.get(parent.id).push(entry);
+      }
+    }
+    // Visit every record, including disconnected groups and items that permissions would hide.
+    const state = new Map();
+    function visit(entry) {
+      if (state.get(entry.id) === 'visiting') throw new Error('Circular menu relationship.');
+      if (state.get(entry.id) === 'visited') return;
+      state.set(entry.id, 'visiting');
+      if (entry.parent_id !== null) visit(byId.get(entry.parent_id));
+      state.set(entry.id, 'visited');
+    }
+    entries.forEach(visit);
+    function visible(entry) {
+      if (entry.page !== null) return canVisit(entry.page) ? { ...entry, children: [] } : null;
+      const permitted = children.get(entry.id).map(visible).filter(Boolean);
+      return permitted.length ? { ...entry, children: permitted } : null;
+    }
+    return roots.map(visible).filter(Boolean);
+  }
+
+  function render(container, entries, canVisit, currentPage, role) {
+    const roots = tree(entries, canVisit);
+    function renderItem(entry) {
+      const item = document.createElement('li');
+      item.dataset.menuId = entry.id;
+      if (entry.parent_id !== null) item.dataset.parentId = entry.parent_id;
+      if (entry.page === null) {
+        const label = document.createElement('span');
+        label.className = 'nav-group-label';
+        label.textContent = entry.label;
+        const list = document.createElement('ul');
+        list.className = 'nav-list nav-children';
+        list.setAttribute('aria-label', entry.label);
+        list.append(...entry.children.map(renderItem));
+        item.append(label, list);
+      } else {
+        const link = document.createElement('a');
+        link.className = 'nav-link';
+        link.href = entry.page + '.html';
+        if (currentPage === entry.page + '.html') link.setAttribute('aria-current', 'page');
+        const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        icon.classList.add('icon');
+        icon.setAttribute('aria-hidden', 'true');
+        const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+        use.setAttribute('href', '#icon-' + entry.page);
+        icon.append(use);
+        const text = document.createElement('span');
+        text.textContent = entry.label;
+        link.append(icon, text);
+        if (role === 'staff' && ['products', 'inventory'].includes(entry.page)) {
+          const note = document.createElement('span');
+          note.className = 'nav-meta';
+          note.textContent = 'View';
+          link.append(note);
+        }
+        item.append(link);
+      }
+      return item;
+    }
+    // Build first, then replace: invalid configurations cannot append a partial menu.
+    container.replaceChildren(...roots.map(renderItem));
+  }
+  return Object.freeze({ items, tree, render });
+})();
+
 (() => {
   "use strict";
 
@@ -40,42 +148,9 @@
     throw new api.ApiError('You do not have access to this page.', 403, 'FORBIDDEN');
   }
 
-  const navigation = [
-    ["dashboard", "Dashboard"], ["pos", "POS"], ["products", "Products"],
-    ["inventory", "Inventory"], ["sales", "Sales"], ["suppliers", "Suppliers"],
-    ["reports", "Reports"], ["users", "Users"], ["returns", "Returns"],
-    ["settings", "Settings"]
-  ];
   const navList = document.getElementById("primary-navigation");
   const currentPage = window.location.pathname.split("/").pop();
-
-  navigation.forEach(([page, label]) => {
-    if (!allowed(page)) return;
-    const item = document.createElement("li");
-    const link = document.createElement("a");
-    link.className = "nav-link";
-    link.href = page + ".html";
-    if (currentPage === page + ".html") link.setAttribute("aria-current", "page");
-
-    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    icon.classList.add("icon");
-    icon.setAttribute("aria-hidden", "true");
-    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-    use.setAttribute("href", "#icon-" + page);
-    icon.append(use);
-    const text = document.createElement("span");
-    text.textContent = label;
-    link.append(icon, text);
-
-    if (session.role === "staff" && ["products", "inventory"].includes(page)) {
-      const note = document.createElement("span");
-      note.className = "nav-meta";
-      note.textContent = "View";
-      link.append(note);
-    }
-    item.append(link);
-    navList.append(item);
-  });
+  window.VoltixNavigation.render(navList, window.VoltixNavigation.items, allowed, currentPage, session.role);
 
   document.getElementById("current-user-name").textContent = session.name;
   document.getElementById("current-user-role").textContent = session.role;
