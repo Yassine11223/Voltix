@@ -8,7 +8,6 @@ use DateTimeImmutable;
 use PDO;
 use Voltix\Auth\Authorization;
 use Voltix\Http\ApiException;
-use Voltix\Http\CsvResponse;
 use Voltix\Validation\Validator;
 
 final class Documents
@@ -38,14 +37,15 @@ final class Documents
         return Queries::paginated($this->db, $sql, $params, $query, self::format(...));
     }
 
-    public function saleExport(array $actor, array $query): CsvResponse
+    /** @return array{columns: list<string>, rows: list<array>} */
+    public function saleExport(array $actor, array $query): array
     {
         Authorization::requireAccess($actor, ['sales:export'], ['admin']);
         self::requireRead($actor, 'sales');
         Validator::only($query, self::SALE_FILTERS);
         [$sql, $params] = $this->filteredSales($actor, $query);
         $rows = array_map(self::format(...), Queries::exportRows($this->db, $sql, $params));
-        return CsvResponse::fromRows(self::SALE_FIELDS, $rows, 'sales.csv');
+        return ['columns' => self::SALE_FIELDS, 'rows' => $rows];
     }
 
     private function filteredSales(array $actor, array $query): array

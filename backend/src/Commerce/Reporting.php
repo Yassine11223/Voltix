@@ -7,7 +7,6 @@ namespace Voltix\Commerce;
 use PDO;
 use Voltix\Auth\Authorization;
 use Voltix\Http\ApiException;
-use Voltix\Http\CsvResponse;
 use Voltix\Validation\Validator;
 
 final class Reporting
@@ -119,12 +118,13 @@ final class Reporting
         return $type === 'summary' ? $rows[0] : ['items' => $rows];
     }
 
-    public function export(array $actor, string $type, array $query): CsvResponse
+    /** @return array{columns: list<string>, rows: list<array>} */
+    public function export(array $actor, string $type, array $query): array
     {
         Authorization::requireAccess($actor, ['reports:read'], ['admin']);
         [$sql, $params] = $this->select($actor, $type, $query, true);
         $rows = array_map(self::format(...), Queries::exportRows($this->db, $sql, $params));
-        return CsvResponse::fromRows(self::COLUMNS[$type], $rows, 'voltix-' . $type . '.csv');
+        return ['columns' => self::COLUMNS[$type], 'rows' => $rows];
     }
 
     private function select(array $actor, string $type, array $query, bool $export): array
